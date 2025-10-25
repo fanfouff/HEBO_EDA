@@ -204,33 +204,7 @@ def parse_hebo_params(param_df: pd.DataFrame) -> Dict[str, str]:
         else:
             logging.warning(f"未知参数类型：{param_type}，跳过")
     return param_dict
-# def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
-#     """
-#     基于赛题初始参数模板，写入HEBO优化后的参数，生成临时参数文件
-#     输入：param_dict - 解析后的赛题参数，output_path - 临时参数文件路径
-#     """
-#     # 读取初始参数文件模板（保留非优化参数，仅替换优化变量）
-#     with open(BASE_PARAM_FILE, "r", encoding="utf-8") as f:
-#         base_lines = f.readlines()
-    
-#     # 替换优化变量的值，保留其他参数（如固定偏置）
-#     with open(output_path, "w", encoding="utf-8") as f:
-#         for line in base_lines:
-#             line = line.strip()
-#             if not line or len(line.split(",")) != 3:
-#                 f.write(line + "\n")
-#                 continue
-#             param_type, param_key, _ = line.split(",")
-#             for i in ["w" , "l", "fw", "segW", "segL"]:
-#                 param_key = f"param_key_{i}"
 
-#                 # 仅替换“parameter”类型且在优化变量中的参数
-#                 if param_type == "parameter" and param_key in param_dict:
-#                     new_line = f"{param_type},{param_key},{param_dict[param_key]}\n"
-#                     f.write(new_line)
-#                 else:
-#                     f.write(line + "\n")
-#     logging.info(f"临时参数文件生成：{output_path}")
 def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
     """
     基于赛题初始参数模板，写入HEBO优化后的参数，生成临时参数文件
@@ -252,12 +226,14 @@ def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
                 f.write(raw_line + "\n")
                 continue
             param_type, param_key, _ = [p.strip() for p in stripped.split(",", 2)]
+            param_key = param_key.strip('"') 
+            param_type = param_type.strip('"')
             # 仅替换“parameter”类型且在优化变量中的参数
             if param_type == "parameter" and param_key in param_dict:
                 if param_key in seen_params:
                     # 已经替换/写入过该参数，跳过重复行（保留第一个替换值）
                     continue
-                new_line = f"{param_type},{param_key},{param_dict[param_key]}\n"
+                new_line = f'"{param_type}"",{param_key},{param_dict[param_key]}\n'
                 f.write(new_line)
                 seen_params.add(param_key)
             else:

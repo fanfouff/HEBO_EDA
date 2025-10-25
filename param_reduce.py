@@ -46,6 +46,7 @@ def identify_current_mirrors(device_connections):
     4. Body connected to the same node (in accordance with MOSFET body connection rules)
     """
     current_mirrors = []
+    current_mirrors_XX = []
     devices = list(device_connections.keys())
     device_count = len(devices)
 
@@ -98,8 +99,8 @@ def identify_current_mirrors(device_connections):
                 else:  # NMOS
                     ref_tube = dev1 if conn1['Drain'].lower() in ['sub', 'gnd', 'net19'] else dev2
                     mirror_tube = dev2 if ref_tube == dev1 else dev1
-                
-                current_mirrors.append({
+                current_mirrors.append((dev1, dev2))
+                current_mirrors_XX.append({
                     'current_mirror_pair': (dev1, dev2),
                     'transistor_type': dev1_type,
                     'reference_tube': ref_tube,
@@ -110,15 +111,15 @@ def identify_current_mirrors(device_connections):
                         'Body': conn1['Body']
                     }
                 })
-    
-    return current_mirrors
 
-def generate_mapping(current_mirrors):
+    return current_mirrors_XX,current_mirrors
+
+def generate_mapping(current_mirrors_XX):
     """
     generate current mirror structure mapping
     """
     mapping = {}
-    for idx, cm in enumerate(current_mirrors, 1):
+    for idx, cm in enumerate(current_mirrors_XX, 1):
         pair_key = f"Current_Mirror_{idx}"
         mapping[pair_key] = {
             'Reference_Tube': cm['reference_tube'],
@@ -132,7 +133,7 @@ def generate_mapping(current_mirrors):
 
 def main():
     # 1. parse the graph_eda.txt file
-    graph_file = "graph_eda.txt"
+    graph_file = "./graph_eda.txt"
     try:
         device_connections = parse_graph_file(graph_file)
         print(f"Successfully parsed connection information for {len(device_connections)} devices\n")
@@ -144,13 +145,13 @@ def main():
         return
 
     # 2. identify current mirror structures
-    current_mirrors = identify_current_mirrors(device_connections)
-    if not current_mirrors:
+    current_mirrors_XX, current_mirrors = identify_current_mirrors(device_connections)
+    if not current_mirrors_XX:
         print("No simple current mirror structures identified")
         return
 
     # 3. generate mapping
-    cm_mapping = generate_mapping(current_mirrors)
+    cm_mapping = generate_mapping(current_mirrors_XX)
 
     # 4. output results
     print("Identified simple current mirror structure mapping:")
@@ -172,6 +173,10 @@ def main():
             out_f.write(f"{item}\n")
     print("all_instances:", all_instances)
     print("Reduced instance list written to reduced_instances.txt")
+    with open("mirror_pairs.txt","w") as f:
+        for cm in current_mirrors:
+            f.write(f"{cm[0]},{cm[1]}\n")
+    print("Current mirror pairs written to mirror_pairs.txt")
 
 if __name__ == "__main__":
     main()
