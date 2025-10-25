@@ -5,6 +5,7 @@ import logging
 logger = logging.getLogger()
 import sys
 import csv
+from typing import Dict
 # 获取当前脚本所在目录
 current_dir = os.path.dirname(os.path.abspath(__file__))
 # 拼接HEBO库的根目录（假设HEBO文件夹与当前脚本在同一级）
@@ -175,22 +176,115 @@ def write_param_file(params_df: pd.DataFrame, base_param_dict: dict, iter_id: st
 def obj(params_df: pd.DataFrame) -> np.ndarray:
     pass
 
+def parse_hebo_params(param_df: pd.DataFrame) -> Dict[str, str]:
+    """
+    解析HEBO生成的DataFrame参数，转换为赛题要求的“器件_参数=值+单位”格式
+    输入：param_df - HEBO输出的参数DataFrame（列名如M1_W、M1_L、R1_seg）
+    输出：param_dict - 赛题参数字典（键：器件_参数，值：带单位的字符串，如"M1_W=3.2u"）
+    """
+    param_dict = {}
+    for col in param_df.columns:
+        # 拆分列名：如"M1_W"→器件名"M1"、参数名"W"
+        if "_" not in col:
+            logging.warning(f"无效参数名：{col}，跳过")
+            continue
+        inst_name, param_type = col.split("_", 1)
+        param_value = param_df[col].iloc[0]  # 取单一样本值
+        
+        # 按赛题规则添加单位（第八章器件参数范围）
+        if param_type in ["w", "l", "fw", "segW", "segL"]:
+            # 晶体管/电阻/电容的尺寸参数，单位为"u"（微米）,保持case1的写法
+            param_dict[f"{inst_name}_{param_type}"] = f"{round(param_value, 6)}u"
+        elif param_type == "m":
+            # 晶体管Multiplier，整数，无单位
+            param_dict[f"{inst_name}_{param_type}"] = str(int(round(param_value)))
+        elif param_type == "seg":
+            # 电阻Segment，整数，无单位
+            param_dict[f"{inst_name}_{param_type}"] = str(int(round(param_value)))
+        else:
+            logging.warning(f"未知参数类型：{param_type}，跳过")
+    return param_dict
+# def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
+#     """
+#     基于赛题初始参数模板，写入HEBO优化后的参数，生成临时参数文件
+#     输入：param_dict - 解析后的赛题参数，output_path - 临时参数文件路径
+#     """
+#     # 读取初始参数文件模板（保留非优化参数，仅替换优化变量）
+#     with open(BASE_PARAM_FILE, "r", encoding="utf-8") as f:
+#         base_lines = f.readlines()
+    
+#     # 替换优化变量的值，保留其他参数（如固定偏置）
+#     with open(output_path, "w", encoding="utf-8") as f:
+#         for line in base_lines:
+#             line = line.strip()
+#             if not line or len(line.split(",")) != 3:
+#                 f.write(line + "\n")
+#                 continue
+#             param_type, param_key, _ = line.split(",")
+#             for i in ["w" , "l", "fw", "segW", "segL"]:
+#                 param_key = f"param_key_{i}"
+
+#                 # 仅替换“parameter”类型且在优化变量中的参数
+#                 if param_type == "parameter" and param_key in param_dict:
+#                     new_line = f"{param_type},{param_key},{param_dict[param_key]}\n"
+#                     f.write(new_line)
+#                 else:
+#                     f.write(line + "\n")
+#     logging.info(f"临时参数文件生成：{output_path}")
+def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
+    """
+    基于赛题初始参数模板，写入HEBO优化后的参数，生成临时参数文件
+    输入：param_dict - 解析后的赛题参数，output_path - 临时参数文件路径
+    """
+    # 读取初始参数文件模板（保留非优化参数，仅替换优化变量）
+    with open(BASE_PARAM_FILE, "r", encoding="utf-8") as f:
+        base_lines = f.readlines()
+    
+    # 替换优化变量的值，保留其他参数（如固定偏置）
+    # 为避免在模板中相同参数被多次写入（例如多角落/多条目模板），
+    # 在替换时记录已写入的参数键，跳过重复写入。
+    seen_params = set()
+    with open(output_path, "w", encoding="utf-8") as f:
+        for line in base_lines:
+            raw_line = line.rstrip("\n")
+            stripped = raw_line.strip()
+            if not stripped or len(stripped.split(",")) != 3:
+                f.write(raw_line + "\n")
+                continue
+            param_type, param_key, _ = [p.strip() for p in stripped.split(",", 2)]
+            # 仅替换“parameter”类型且在优化变量中的参数
+            if param_type == "parameter" and param_key in param_dict:
+                if param_key in seen_params:
+                    # 已经替换/写入过该参数，跳过重复行（保留第一个替换值）
+                    continue
+                new_line = f"{param_type},{param_key},{param_dict[param_key]}\n"
+                f.write(new_line)
+                seen_params.add(param_key)
+            else:
+                f.write(raw_line + "\n")
+    logging.info(f"临时参数文件生成：{output_path}")
 def main():
     # Extract parameters from files
     initial_params = extract_parameters()
-   # print("Initial Parameters:")
+    print("Initial Parameters:")
     print(initial_params)
     # Build design space for HEBO
     design_space = build_design_space(initial_params)
     sample = design_space.sample(5)
-    print("Sampled Design Space:")
-    print(sample)
+    hebo_param = parse_hebo_params(sample)
+    write_param_file(hebo_param, os.path.join(PARAMS_BASE_DIR, "temp_params.txt"))
+    # print("Sampled Design Space:")
+    # print(sample)
+    # print("HEBO Parameters:")
+    # print(hebo_param)
+
+
     x,xe = design_space.transform(sample)
-    print("Transformed Sampled Data (x):")
-    print(x)
-    print("Transformed Sampled Data (xe):")
-    print(xe)
-    write_param_file(sample, initial_params, "test")
+    # print("Transformed Sampled Data (x):")
+    # print(x)
+    # print("Transformed Sampled Data (xe):")
+    # print(xe)
+    # write_param_file(sample, initial_params, "test")
 
     
     # Initialize HEBO optimizer
