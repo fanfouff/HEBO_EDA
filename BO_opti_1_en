@@ -1,0 +1,551 @@
+import os
+import shutil
+import subprocess
+import logging
+import csv
+import numpy as np
+import pandas as pd
+
+# Ensure HEBO library is in Python path
+# Assume the HEBO folder is in the same directory as this script
+import sys
+sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), 'HEBO')))
+
+try:
+    from hebo.design_space.design_space import DesignSpace
+    from hebo.optimizers.hebo import HEBO
+except ImportError:
+    print("error:Please ensure HEBO library is installed and accessible in PYTHONPATH.")
+    sys.exit(1)
+
+# --- 1. Global Configuration and Constants ---
+
+# --- Simulation Script Configuration ---
+# Modify these paths according to your environment
+SIM_SCRIPT = './run_opt_command.sh'  # Simulation script provided by the competition
+REDUCED_INST_FILE = 'reduced_instances.txt' # Contains names of device instances to optimize
+BASE_PARAM_FILE = './case1_extractcdfVal_0.txt' # Initial file with all parameters [cite: 97]
+
+# --- Competition Input Parameters (from PDF P7/P14) ---
+# These parameters need to be passed to run_opt_command.sh [cite: 90-94, 465-469]
+AE_LIB = "2025_EDA_case1"
+AE_CELL = "OPA"
+AE_VIEW = "schematic"
+MDE_CELL = "OPA_LoopGain"
+MDE_VIEW = "spe_statel_corner"
+
+# --- Optimization Results Directory ---
+RESULTS_BASE_DIR = './sim_results' # Store simulation results of each iteration
+PARAMS_BASE_DIR = './sim_params'   # Store parameter files generated in each iteration
+
+# --- Competition Constraints (from PDF P18) ---
+PM_MIN = 50.0       # Phase Margin (PM) > 50°
+GM_MAX = -10.0      # Gain Margin (GM) <= -10dB
+GAIN_MIN = 80.0     # DC Gain > 80dB
+IOPA_MAX = 3e-3     # Operating Current (I_OPA) <= 3mA
+
+# --- Log Configuration ---
+logging.basicConfig(level=logging.INFO,
+                    format='%(asctime)s - %(levelname)s - %(message)s',
+                    handlers=[logging.FileHandler("optimization.log"),
+                              logging.StreamHandler(sys.stdout)])
+logger = logging.getLogger()
+
+# --- 2. Original Helper Functions (from User) ---
+
+def convert_parameters(params_dict):
+    """
+    (Function provided by user)
+    Convert the parameter dictionary units to micrometers (u) and remove unit symbols.
+    Conversion rules: 1n = 0.001u, keep the numeric value as is.
+    """
+    converted_dict = {}
+    for inst, params in params_dict.items():
+        converted_params = {}
+        for param, value in params.items():
+            if param in ['l', 'w', 'fw', 'segW', 'segL']:
+                num_str = ''.join([c for c in value if c.isdigit() or c == '.'])
+                unit = ''.join([c for c in value if c.isalpha()])
+                num = float(num_str)
+                if unit == 'n':
+                    converted_num = num * 0.001
+                else:
+                    converted_num = num
+                converted_params[param] = round(converted_num, 6)
+            elif param == 'm':
+                converted_params[param] = int(value)
+        
+        converted_dict[inst] = converted_params
+    return converted_dict
+
+def extract_parameters(reduced_inst_file, base_param_file) -> (dict, dict):
+    """
+    (Modified from user function)
+    Get parameters from file and return as a dictionary.
+    Returns:
+    - initial_params_dict: Initial parameters after unit conversion {instance: {param: value}}
+    - base_param_dict: Dictionary of the original file with all parameters {key: [type, key, value_str]}
+    """
+    # 1. Read reduced_instances.txt
+    reduced_instances = []
+    try:
+        with open(reduced_inst_file, "r", encoding="utf-8") as f:
+            for line in f:
+                inst_name = line.strip()
+                if inst_name:
+                    reduced_instances.append(inst_name)
+    except FileNotFoundError:
+        logger.error(f"error cannot find: {reduced_inst_file}")
+        sys.exit(1)
+
+    # 2. Parse base_param_file
+    temp_params = {}
+    base_param_dict = {}
+    try:
+        with open(base_param_file, "r", encoding="utf-8") as f:
+            reader = csv.reader(f)
+            for parts in reader:
+                if not parts or len(parts) != 3:
+                    continue
+                param_type, param_key, param_value = parts[0], parts[1], parts[2]
+                if param_type == "parameter":
+                    temp_params[param_key] = param_value
+                base_param_dict[param_key] = parts # Store original row
+    except FileNotFoundError:
+        logger.error(f"error cannot find param file: {base_param_file}")
+        sys.exit(1)
+
+    # 3. Organize parameters by instance name
+    result_dict_raw = {}
+    for inst in reduced_instances:
+        result_dict_raw[inst] = {}
+        for param in ["m", "l", "w", "fw", "segW", "segL"]: # Assumed parameter types
+            param_key = f"{inst}_{param}"
+            if param_key in temp_params:
+                result_dict_raw[inst][param] = temp_params[param_key]
+    
+    # 4. Convert units
+    initial_params_dict = convert_parameters(result_dict_raw)
+    
+    return initial_params_dict, base_param_dict
+
+# --- 3. HEBO Process Helper Functions (Newly Added) ---
+
+def build_design_space(initial_params_dict: dict) -> DesignSpace:
+    """
+    Build HEBO's DesignSpace based on the initial parameter dictionary and the ranges from the competition PDF.
+    """
+    params_list = []
+    for inst, params in initial_params_dict.items():
+        for param, value in params.items():
+            key = f"{inst}_{param}"
+            if param == 'm': # Multiplier(m)
+                # Range: 1, 2, ..., 20 (integer)
+                params_list.append({'name': key, 'type': 'int', 'lb': 1, 'ub': 20})
+            elif param == 'l': # Transistor length
+                # Range: 0.13um - 10um
+                params_list.append({'name': key, 'type': 'num', 'lb': 0.13, 'ub': 10.0})
+            elif param == 'fw': # Transistor width
+                # Range: 0.13um - 20um
+                params_list.append({'name': key, 'type': 'num', 'lb': 0.13, 'ub': 20.0})
+            elif param == 'seg': # Resistor Seg
+                # Range: 1, 2, ..., 20 (integer)
+                params_list.append({'name': key, 'type': 'int', 'lb': 1, 'ub': 20})
+            elif param in ['segW', 'segL']: # Resistor/capacitor width/length
+                # Range: 0.13um - 20um
+                params_list.append({'name': key, 'type': 'num', 'lb': 0.13, 'ub': 20.0})
+            else:
+                logger.warning(f"unknown parameter '{param}' (from {key}) will be skipped.")
+
+    logger.info(f"succeeded build search space, a total of {len(params_list)} optimization variables.")
+    return DesignSpace().parse(params_list)
+
+def write_param_file(params_df: pd.DataFrame, base_param_dict: dict, iter_id: str) -> str:
+    """
+    Write the parameters suggested by HEBO into a new simulation parameter file.
+    Use the base parameter dictionary as a template to ensure all parameters are preserved.
+    """
+    # 1. Convert the HEBO DataFrame row to a dictionary
+    hebo_params = params_df.iloc[0].to_dict()
+    
+    # 2. Copy the base parameter dictionary for modification
+    new_param_dict = base_param_dict.copy()
+    
+    # 3. Iterate through the parameters suggested by HEBO and update the dictionary
+    for key, value in hebo_params.items():
+        if key in new_param_dict:
+            # Convert the numerical value back to a string with units
+            if key.endswith('_m') or key.endswith('_seg'):
+                new_val_str = str(int(round(value))) # Integer
+            else:
+                # Floating point, keep reasonable precision and add 'u' unit
+                new_val_str = f"{max(0.001, value):.4f}u" 
+                
+            # Update the value in the dictionary
+            original_parts = new_param_dict[key]
+            new_param_dict[key] = [original_parts[0], original_parts[1], new_val_str]
+        else:
+            logger.warning(f"Parameter {key} from HEBO not found in the base parameter file {BASE_PARAM_FILE}, will be ignored.")
+            
+    # 4. Write to a new parameter file
+    if not os.path.exists(PARAMS_BASE_DIR):
+        os.makedirs(PARAMS_BASE_DIR)
+    new_file_path = os.path.join(PARAMS_BASE_DIR, f'params_{iter_id}.txt')
+    
+    try:
+        with open(new_file_path, "w", encoding="utf-8", newline='') as f:
+            writer = csv.writer(f, quoting=csv.QUOTE_ALL)
+            writer.writerows(new_param_dict.values())
+        
+        logger.info(f"New parameter file generated: {new_file_path}")
+        return new_file_path
+    except IOError as e:
+        logger.error(f"Failed to write parameter file: {e}")
+        raise
+
+def run_simulation(param_file: str, iter_id: str) -> str:
+    """
+    Call the competition's .sh script to execute the simulation.
+    [cite: 88-97, 463-475]
+    """
+    output_path = os.path.join(RESULTS_BASE_DIR, iter_id)
+    summary_file = os.path.join(output_path, 'Results4_summary.csv')
+
+    # 1. Clean and create output directory
+    if os.path.exists(output_path):
+        shutil.rmtree(output_path)
+    os.makedirs(output_path)
+
+    # 2. Build command
+    command = [
+        'sh', SIM_SCRIPT,
+        '--ae_lib', AE_LIB,
+        '--ae_cell', AE_CELL,
+        '--ae_view', AE_VIEW,
+        '--mde_cell', MDE_CELL,
+        '--mde_view', MDE_VIEW,
+        '--output_path', output_path,
+        '--output_file', 'output.log',
+        '--param_file', param_file
+    ]
+    
+    logger.info(f"Executing simulation: {' '.join(command)}")
+
+    # 3. Execute simulation
+    try:
+        proc = subprocess.run(command, capture_output=True, text=True, check=True, timeout=1800) # 30-minute timeout
+        logger.info(f"Simulation {iter_id} STDOUT: {proc.stdout[-500:]}")
+        logger.info(f"Simulation {iter_id} STDERR: {proc.stderr}")
+    except subprocess.CalledProcessError as e:
+        logger.error(f"Simulation {iter_id} failed (return code {e.returncode}):")
+        logger.error(f"STDOUT: {e.stdout}")
+        logger.error(f"STDERR: {e.stderr}")
+        raise RuntimeError(f"Simulation {iter_id} failed.")
+    except subprocess.TimeoutExpired as e:
+        logger.error(f"Simulation {iter_id} timed out.")
+        raise RuntimeError(f"Simulation {iter_id} timed out.")
+        
+    # 4. Check result file
+    if not os.path.exists(summary_file):
+        logger.error(f"Simulation {iter_id} succeeded, but result file not found: {summary_file}")
+        raise FileNotFoundError(f"Result file not found: {summary_file}")
+        
+    logger.info(f"Simulation {iter_id} succeeded, results saved to {output_path}")
+    return summary_file
+
+def calculate_area(params_df: pd.DataFrame, all_inst_names: list) -> float:
+    """
+    Calculate the area based on HEBO's parameters and the competition's formula.
+    """
+    hebo_params = params_df.iloc[0].to_dict()
+    
+    # Reorganize parameters by instance
+    devices = {}
+    for key, val in hebo_params.items():
+        try:
+            inst, param_name = key.split('_')
+            if inst not in devices: devices[inst] = {}
+            devices[inst][param_name] = val
+        except ValueError:
+            logger.warning(f"Area calculation: cannot parse parameter key '{key}'")
+
+    total_area = 0.0
+    
+    # Iterate through all known instance names
+    for inst in all_inst_names:
+        params = devices.get(inst, {})
+        
+        # Check if it's a transistor (has fw, l, m)
+        # Transistor area: fw * L * m * 1.5
+        if 'fw' in params and 'l' in params and 'm' in params:
+            try:
+                area = params['fw'] * params['l'] * params['m'] * 1.5
+                total_area += area
+            except TypeError:
+                 logger.warning(f"Error calculating area for transistor {inst}: {params}")
+
+        # Check if it's a resistor/capacitor (has segW, segL)
+        # Assumption: Resistor (W*L*2)
+        # Assumption: Capacitor (W*L*1)
+        # We use the more conservative resistor formula as a penalty
+        elif 'segW' in params and 'segL' in params:
+            try:
+                # Use resistor formula W*L*2
+                area = params['segW'] * params['segL'] * 2.0
+                total_area += area
+            except TypeError:
+                logger.warning(f"Error calculating area for resistor/capacitor {inst}: {params}")
+                
+    logger.info(f"Calculated area: {total_area}")
+    return total_area
+
+def parse_results(summary_file_path: str) -> (list, list):
+    """
+    Parse the Results4_summary.csv file and extract the worst-case values for constraints and objectives.
+    [cite: 490-497, 556, 563]
+    """
+    try:
+        df = pd.read_csv(summary_file_path, index_col=0, skipinitialspace=True)
+        # Clean up extra spaces in column names and indices
+        df.columns = df.columns.str.strip()
+        df.index = df.index.str.strip()
+        
+        # Ensure "Min" and "Max" columns exist
+        if 'Min' not in df.columns or 'Max' not in df.columns:
+            logger.error(f"Result file {summary_file_path} is missing 'Min' or 'Max' columns.")
+            logger.error(f"Available columns: {df.columns.tolist()}")
+            raise KeyError("Missing 'Min'/'Max' columns")
+
+        # 1. Extract "worst" performance values for constraints
+        # PM > 50 -> Check Min
+        pm_worst = float(df.loc['Phase Margin', 'Min'])
+        # GM <= -10 -> Check Max
+        gm_worst = float(df.loc['Gain Margin', 'Max'])
+        # Gain > 80 -> Check Min
+        gain_worst = float(df.loc['Gain db', 'Min'])
+        # I_OPA <= 3mA -> Check Max
+        iopa_worst = float(df.loc['I OPA', 'Max'])
+        
+        # 2. Extract "worst" performance values for objectives
+        # UGB is better when larger -> Check Min (since scoring is based on worst case)
+        ugb_worst = float(df.loc['UGB', 'Min'])
+
+        # 3. Calculate constraint violation values (HEBO requires c(x) <= 0)
+        c_pm = PM_MIN - pm_worst        # e.g., 50 - 60 = -10 (OK)
+        c_gm = gm_worst - GM_MAX        # e.g., -8 - (-10) = 2 (Fail)
+        c_gain = GAIN_MIN - gain_worst    # e.g., 80 - 90 = -10 (OK)
+        c_iopa = iopa_worst - IOPA_MAX    # e.g., 4e-3 - 3e-3 = 1e-3 (Fail)
+
+        constraints = [c_pm, c_gm, c_gain, c_iopa]
+        objectives = [ugb_worst]
+        
+        logger.info(f"Parsed results: PM_worst={pm_worst:.2f} (c={c_pm:.2f}), GM_worst={gm_worst:.2f} (c={c_gm:.2f})")
+        logger.info(f"         Gain_worst={gain_worst:.2f} (c={c_gain:.2f}), IOPA_worst={iopa_worst:.2e} (c={c_iopa:.2e})")
+        logger.info(f"         UGB_worst={ugb_worst:.2e}")
+        
+        return constraints, objectives
+
+    except FileNotFoundError:
+        logger.error(f"Parsing failed: cannot find result file {summary_file_path}")
+        raise
+    except KeyError as e:
+        logger.error(f"Parsing failed: key {e} not found in {summary_file_path}.")
+        logger.error(f"Available indices: {df.index.tolist()}")
+        raise
+    except Exception as e:
+        logger.error(f"Unknown error occurred while parsing results: {e}")
+        raise
+
+# --- 4. Main Optimization Process ---
+
+# Define a global variable to store iteration count and base parameter dictionary
+class OptimizationState:
+    def __init__(self, base_param_dict, all_inst_names):
+        self.iteration_counter = 0
+        self.base_param_dict = base_param_dict
+        self.all_inst_names = all_inst_names
+
+def main():
+    logger.info("--- Starting Analog Circuit Automatic Sizing Optimization ---")
+    
+    # 1. Load initial parameters and build search space
+    try:
+        initial_params_dict, base_param_dict = extract_parameters(REDUCED_INST_FILE, BASE_PARAM_FILE)
+        space = build_design_space(initial_params_dict)
+        all_inst_names = list(initial_params_dict.keys())
+    except Exception as e:
+        logger.error(f"Initialization failed: {e}")
+        return
+
+    # 2. Initialize optimization state
+    state = OptimizationState(base_param_dict, all_inst_names)
+
+    # 3. Define objective function (as a closure)
+    def objective_func(params_df: pd.DataFrame) -> np.ndarray:
+        """
+        Objective function called by HEBO.
+        Returns: np.ndarray, shape=(n_samples, num_obj + num_constr)
+              [Obj1(-UGB), Obj2(Area), Constr1(PM), Constr2(GM), Constr3(Gain), Constr4(IOPA)]
+        """
+        state.iteration_counter += 1
+        iter_id = f"iter_{state.iteration_counter}"
+        
+        try:
+            # 1. Write parameter file
+            param_file = write_param_file(params_df, state.base_param_dict, iter_id)
+            
+            # 2. Run simulation
+            summary_file = run_simulation(param_file, iter_id)
+            
+            # 3. Parse results
+            constraints, objectives = parse_results(summary_file)
+            
+            # 4. Calculate area
+            area = calculate_area(params_df, state.all_inst_names)
+            
+            # 5. Combine return values for HEBO
+            # Objectives: [-UGB (minimize), Area (minimize)]
+            obj_values = np.array([[-objectives[0], area]])
+            # Constraints: [c_pm, c_gm, c_gain, c_iopa]
+            constr_values = np.array([constraints])
+            
+            result = np.hstack((obj_values, constr_values))
+            
+            logger.info(f"Iter {iter_id}: Objs={obj_values.tolist()}, Constr={constr_values.tolist()}")
+
+        except Exception as e:
+            logger.error(f"Iteration {iter_id} failed: {e}")
+            # When failed, return extremely poor values (high objective values, high constraint violations)
+            obj_values = np.array([[np.inf, np.inf]])
+            constr_values = np.array([[1e6] * 4]) # 4 constraints
+            result = np.hstack((obj_values, constr_values))
+            
+        return result
+
+    # 4. Initialize HEBO
+    # 2 objectives (-UGB, Area), 4 constraints (PM, GM, Gain, IOPA)
+    #opt = HEBO(space=space, num_objective=2, num_constraint=4, rand_sample=20) # Increase initial random sampling points
+    #opt = HEBO(space=space, num_objective=2, num_constraint=4)
+    opt = HEBO(space=space, num_objectives=2, num_constraint=4)
+
+    # 5. Evaluate and observe initial point (very important)
+    logger.info("--- Evaluating Initial Point ---")
+    
+    # Build DataFrame for initial point
+    initial_point_flat = {}
+    for inst, params in initial_params_dict.items():
+        for param, value in params.items():
+            key = f"{inst}_{param}"
+            if key in space.para_names:
+                initial_point_flat[key] = value
+            
+    initial_df = pd.DataFrame([initial_point_flat])
+    
+    # Run objective function once to get metrics for initial point
+    initial_metrics = objective_func(initial_df)
+    opt.observe(initial_df, initial_metrics)
+    logger.info(f"Initial point observed: Metrics={initial_metrics.tolist()}")
+
+    # 6. Run optimization loop
+    max_iter = 100 # Total number of iterations (excluding initial point)
+    logger.info(f"--- Starting {max_iter} Iteration Optimization ---")
+    
+    for i in range(max_iter):
+        logger.info(f"--- [Iteration {i+1}/{max_iter}] (Total {state.iteration_counter}) ---")
+        try:
+            rec_params_df = opt.suggest(n_suggestions=1)
+            metrics = objective_func(rec_params_df)
+            opt.observe(rec_params_df, metrics)
+        except Exception as e:
+            logger.error(f"Iteration {i+1} interrupted: {e}")
+            # Even if suggest/observe fails, try to continue
+            continue
+            
+    logger.info("--- Optimization Loop Ended ---")
+
+    # 7. Analyze and print final results
+    try:
+        all_params_df = opt.X
+        all_metrics_np = opt.y
+        
+        # Extract objectives and constraints
+        objectives = all_metrics_np[:, :2]  # [-UGB, Area]
+        constraints = all_metrics_np[:, 2:] # [c_pm, c_gm, c_gain, c_iopa]
+        
+        # Filter feasible solutions (all constraints <= 0)
+        is_feasible = (constraints <= 1e-6).all(axis=1) # Allow a small tolerance
+        
+        if not np.any(is_feasible):
+            logger.warning("No feasible solution found.")
+            logger.warning("Showing the point with the smallest constraint violation among all attempted points:")
+            # Find the point with the smallest sum of constraint violations
+            constr_sum = np.maximum(0, constraints).sum(axis=1)
+            best_infeasible_idx = np.argmin(constr_sum)
+            best_params = all_params_df.iloc[best_infeasible_idx]
+            best_metrics = all_metrics_np[best_infeasible_idx]
+            logger.warning(f"  Parameters: {best_params.to_dict()}")
+            logger.warning(f"  Metrics: Objs(UGB={-best_metrics[0]:.2e}, Area={best_metrics[1]:.2f}), Constr={best_metrics[2:].tolist()}")
+
+        else:
+            feasible_params_df = all_params_df[is_feasible]
+            feasible_objectives = objectives[is_feasible]
+            
+            logger.info(f"Found {len(feasible_params_df)} feasible solutions.")
+            
+            # Find Pareto front
+            pareto_mask = get_pareto_front(feasible_objectives)
+            pareto_params_df = feasible_params_df.iloc[pareto_mask]
+            pareto_objectives = feasible_objectives[pareto_mask]
+            
+            logger.info("--- Pareto Optimal Solutions (Pareto Front) ---")
+            for i in range(len(pareto_params_df)):
+                params_dict = pareto_params_df.iloc[i].to_dict()
+                objs = pareto_objectives[i]
+                ugb_val = -objs[0] # Convert back to positive UGB
+                area_val = objs[1]
+                
+                logger.info(f"Solution {i+1}: UGB = {ugb_val:.4e}, Area = {area_val:.4f}")
+                # Print parameters (can be simplified)
+                # logger.info(f"  Parameters: {params_dict}")
+
+            # Print best UGB and best Area
+            best_ugb_idx = np.argmax(feasible_objectives[:, 0] * -1) # Maximize UGB
+            best_area_idx = np.argmin(feasible_objectives[:, 1])   # Minimize Area
+            
+            logger.info("--- Best Single-Objective Solutions (from Feasible Solutions) ---")
+            logger.info(f"Best UGB: {(-feasible_objectives[best_ugb_idx][0]):.4e} (Area: {feasible_objectives[best_ugb_idx][1]:.4f})")
+            logger.info(f"  Parameters: {feasible_params_df.iloc[best_ugb_idx].to_dict()}")
+            
+            logger.info(f"Best Area: {feasible_objectives[best_area_idx][1]:.4f} (UGB: {(-feasible_objectives[best_area_idx][0]):.4e})")
+            logger.info(f"  Parameters: {feasible_params_df.iloc[best_area_idx].to_dict()}")
+
+    except Exception as e:
+        logger.error(f"Failed to analyze final results: {e}")
+
+
+
+if __name__ == "__main__":
+    # Ensure base directories exist
+    if not os.path.exists(RESULTS_BASE_DIR):
+        os.makedirs(RESULTS_BASE_DIR)
+    if not os.path.exists(PARAMS_BASE_DIR):
+        os.makedirs(PARAMS_BASE_DIR)
+        
+    main()
+
+def get_pareto_front(objectives: np.ndarray) -> np.ndarray:
+    """
+    Calculate the Pareto front from the objective array.
+    objectives: 2D array, shape (n_samples, n_objectives), all objectives are to be minimized.
+    Returns: Boolean array indicating whether each point is on the Pareto front.
+    """
+    n_points = objectives.shape[0]
+    is_pareto = np.ones(n_points, dtype=bool)
+    for i in range(n_points):
+        for j in range(n_points):
+            if i != j and is_pareto[i]:
+                # Check if j dominates i
+                if np.all(objectives[j] <= objectives[i]) and np.any(objectives[j] < objectives[i]):
+                    is_pareto[i] = False
+                    break
+    return is_pareto
