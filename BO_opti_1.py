@@ -72,9 +72,102 @@ def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
     with open(BASE_PARAM_FILE, "r", encoding="utf-8") as f:
         base_lines = f.readlines()
     
-    # 替换优化变量的值，保留其他参数（如固定偏置）
-    # 为避免在模板中相同参数被多次写入（例如多角落/多条目模板），
-    # 在替换时记录已写入的参数键，跳过重复写入。
+    # 构建镜像替换映射，并写出最终参数文件
+    mirror_replacements = {}
+    mirror_file = "mirror_pairs.txt"
+    try:
+        with open(mirror_file, "r", encoding="utf-8") as mf:
+            mirror_lines = [l.strip() for l in mf.readlines() if l.strip()]
+    except FileNotFoundError:
+        mirror_lines = []
+
+    # helper: parse value string like '0.5u' or '500n' or '3' -> numeric in micrometers (for geometry)
+    def _parse_size_to_um(s: str) -> float:
+        if s is None:
+            return None
+        s = str(s).strip()
+        # integer multiplier
+        if s.isdigit():
+            return float(s)
+        # unit-aware
+        if s.endswith('n'):
+            try:
+                return float(s[:-1]) * 0.001
+            except ValueError:
+                return None
+        if s.endswith('u'):
+            try:
+                return float(s[:-1])
+            except ValueError:
+                return None
+        # fallback: try float
+        try:
+            return float(s)
+        except Exception:
+            return None
+
+    # helper: format micrometer value back to string consistent with parse_hebo_params
+    def _format_um_to_str(v: float, is_integer=False) -> str:
+        if v is None:
+            return ""
+        if is_integer:
+            return str(int(round(v)))
+        if v < 1.0:
+            return f"{round(v * 1000, 6)}n"
+        else:
+            return f"{round(v, 6)}u"
+
+    # Build replacements for mirror pairs. Expected mirror file lines: "REF, MIR" or "REF, MIR, RATIO"
+    for ml in mirror_lines:
+        parts = [p.strip().strip('"') for p in ml.split(',') if p.strip()]
+        if len(parts) < 2:
+            continue
+        ref, mir = parts[0], parts[1]
+        # ratio precedence: explicit ratio in file > computed from m values in param_dict > 1.0
+        ratio = None
+        if len(parts) >= 3:
+            try:
+                ratio = float(parts[2])
+            except Exception:
+                ratio = None
+
+        # if ratio not provided, try to infer from multiplier 'm' if present in param_dict
+        if ratio is None:
+            ref_m_key = f"{ref}_m"
+            mir_m_key = f"{mir}_m"
+            if ref_m_key in param_dict and mir_m_key in param_dict:
+                try:
+                    ref_m = float(param_dict[ref_m_key])
+                    mir_m = float(param_dict[mir_m_key])
+                    if ref_m != 0:
+                        ratio = mir_m / ref_m
+                except Exception:
+                    ratio = None
+
+        if ratio is None:
+            ratio = 1.0
+
+        # for each geometry param, create replacement value
+        for suffix in ["l", "fw", "segW", "segL"]:
+            ref_key = f"{ref}_{suffix}"
+            mir_key = f"{mir}_{suffix}"
+            if ref_key in param_dict:
+                ref_val_um = _parse_size_to_um(param_dict[ref_key])
+                if ref_val_um is not None:
+                    mir_val_um = ref_val_um * ratio
+                    mirror_replacements[mir_key] = _format_um_to_str(mir_val_um, is_integer=False)
+
+        # handle multiplier 'm' as integer mapping
+        ref_m_key = f"{ref}_m"
+        mir_m_key = f"{mir}_m"
+        if ref_m_key in param_dict:
+            try:
+                ref_m_val = float(param_dict[ref_m_key])
+                mir_m_val = ref_m_val * ratio
+                mirror_replacements[mir_m_key] = _format_um_to_str(mir_m_val, is_integer=True)
+            except Exception:
+                pass
+
     seen_params = set()
     with open(output_path, "w", encoding="utf-8") as f:
         for line in base_lines:
@@ -84,16 +177,32 @@ def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
                 f.write(raw_line + "\n")
                 continue
             param_type, param_key, _ = [p.strip() for p in stripped.split(",", 2)]
-            # 仅替换“parameter”类型且在优化变量中的参数
-            if param_type == "parameter" and param_key in param_dict:
-                if param_key in seen_params:
-                    # 已经替换/写入过该参数，跳过重复行（保留第一个替换值）
+            # remove surrounding quotes if any
+            param_key = param_key.strip('"')
+            param_type = param_type.strip('"')
+
+            # Only replace 'parameter' lines. Use mirror_replacements first, then param_dict.
+            if param_type == "parameter":
+                # if this param is a mirror target and we have a computed replacement, use it
+                if param_key in mirror_replacements:
+                    if param_key in seen_params:
+                        continue
+                    new_line = f'"{param_type}","{param_key}",{mirror_replacements[param_key]}\n'
+                    f.write(new_line)
+                    seen_params.add(param_key)
                     continue
-                new_line = f"{param_type},{param_key},{param_dict[param_key]}\n"
-                f.write(new_line)
-                seen_params.add(param_key)
-            else:
-                f.write(raw_line + "\n")
+
+                # otherwise, if present in param_dict, write optimized value
+                if param_key in param_dict:
+                    if param_key in seen_params:
+                        continue
+                    new_line = f'"{param_type}","{param_key}",{param_dict[param_key]}\n'
+                    f.write(new_line)
+                    seen_params.add(param_key)
+                    continue
+
+            # default: write original line
+            f.write(raw_line + "\n")
     logging.info(f"临时参数文件生成：{output_path}")
 
 def run_pvt_simulation(param_file: str) -> str:

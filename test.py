@@ -18,6 +18,7 @@ logger = logging.getLogger()
 PARAMS_BASE_DIR = current_dir  # 参数文件存放的基础目录)
 REDUCED_INSTANCES_FILE = os.path.join(current_dir, 'reduced_instances.txt')  # 包含待优化实例名称的文件
 BASE_PARAM_FILE = os.path.join(current_dir, 'case1_extractcdfVal_0.txt')  # 基础
+MIRROR_PAIRS_PATH = os.path.join(current_dir, 'mirror_pairs.txt')  # 镜像对文件路径
 def convert_parameters(params_dict):
     """
     convert the parameter dictionary units to micrometers (u) and remove unit symbols.
@@ -213,11 +214,30 @@ def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
     # 读取初始参数文件模板（保留非优化参数，仅替换优化变量）
     with open(BASE_PARAM_FILE, "r", encoding="utf-8") as f:
         base_lines = f.readlines()
-    
+
     # 替换优化变量的值，保留其他参数（如固定偏置）
     # 为避免在模板中相同参数被多次写入（例如多角落/多条目模板），
     # 在替换时记录已写入的参数键，跳过重复写入。
     seen_params = set()
+
+    # 读取镜像对参数列表,将reference参数映射到mirror参数
+    with open(MIRROR_PAIRS_PATH, "r") as mf:
+        mirror_lines = mf.readlines()
+    mirror_params = {}
+    for ml in mirror_lines:
+        parts = ml.strip().split(",")
+        if len(parts) == 2:
+            for key in ["m", "l", "w", "fw"]:
+                parts_ref = f"{parts[0]}_{key}"
+                parts_mir = f"{parts[1]}_{key}"
+                mirror_params[parts_mir] = parts_ref
+
+    # 更新param_dict以包含镜像参数的值
+    for mirror_key, ref_key in mirror_params.items():
+        if ref_key in param_dict:
+            param_dict[mirror_key] = param_dict[ref_key]
+            print(f"镜像参数 {mirror_key} 使用参考参数 {ref_key} 的值")
+
     with open(output_path, "w", encoding="utf-8") as f:
         for line in base_lines:
             raw_line = line.rstrip("\n")
@@ -226,19 +246,22 @@ def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
                 f.write(raw_line + "\n")
                 continue
             param_type, param_key, _ = [p.strip() for p in stripped.split(",", 2)]
-            param_key = param_key.strip('"') 
-            param_type = param_type.strip('"')
+            param_key = param_key.strip('"')  # "NM17_m"
+            param_type = param_type.strip('"')  # "parameter"
             # 仅替换“parameter”类型且在优化变量中的参数
             if param_type == "parameter" and param_key in param_dict:
                 if param_key in seen_params:
                     # 已经替换/写入过该参数，跳过重复行（保留第一个替换值）
                     continue
-                new_line = f'"{param_type}"",{param_key},{param_dict[param_key]}\n'
+                # 构造新的参数行，替换值
+                new_line = f'{param_type},{param_key},{param_dict[param_key]}\n'
                 f.write(new_line)
                 seen_params.add(param_key)
             else:
                 f.write(raw_line + "\n")
+    print(f"Generated temporary parameter file: {output_path}")
     logging.info(f"临时参数文件生成：{output_path}")
+
 def main():
     # Extract parameters from files
     initial_params = extract_parameters()
