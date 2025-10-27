@@ -14,6 +14,9 @@ hebo_root = os.path.join(current_dir, 'HEBO')
 sys.path.append(hebo_root)
 from hebo.design_space import DesignSpace
 from hebo.optimizers.bo import BO
+from optimization import SimulatePlatform
+from optimization import read_parameters
+
 logger = logging.getLogger()
 PARAMS_BASE_DIR = current_dir  # 参数文件存放的基础目录)
 REDUCED_INSTANCES_FILE = os.path.join(current_dir, 'reduced_instances.txt')  # 包含待优化实例名称的文件
@@ -131,51 +134,117 @@ def build_design_space(initial_params_dict: dict) -> DesignSpace:
     return DesignSpace().parse(params_list)
 
 
-def write_param_file(params_df: pd.DataFrame, base_param_dict: dict, iter_id: str) -> str:
-    """
-    将HEBO建议的参数写入一个新的仿真参数文件。
-    使用基础参数字典作为模板，确保所有参数都被保留。
-    """
-    # 1. 将HEBO的DataFrame行转换为字典
-    hebo_params = params_df.iloc[0].to_dict()
-    
-    # 2. 复制基础参数字典，用于修改
-    new_param_dict = base_param_dict.copy()
-    
-    # 3. 遍历HEBO建议的参数，更新字典
-    for key, value in hebo_params.items():
-        if key in new_param_dict:
-            # 将数值转换回带单位的字符串
-            if key.endswith('_m') or key.endswith('_seg'):
-                new_val_str = str(int(round(value))) # 整数
-            else:
-                # 浮点数，保留合理精度并添加 'u' 单位
-                new_val_str = f"{max(0.001, value):.4f}u" 
-                
-            # 更新字典中的值
-            original_parts = new_param_dict[key]
-            new_param_dict[key] = [original_parts[0], original_parts[1], new_val_str]
-        else:
-            logger.warning(f"from {key} in {BASE_PARAM_FILE} cannot be found,will be ignore。")
-            
-    # 4. 写入新的参数文件
-    if not os.path.exists(PARAMS_BASE_DIR):
-        os.makedirs(PARAMS_BASE_DIR)
-    new_file_path = os.path.join(PARAMS_BASE_DIR, f'params_{iter_id}.txt')
-    
-    try:
-        with open(new_file_path, "w", encoding="utf-8", newline='') as f:
-            writer = csv.writer(f, quoting=csv.QUOTE_ALL)
-            writer.writerows(new_param_dict.values())
-        
-        logger.info(f"have generate new param file: {new_file_path}")
-        return new_file_path
-    except IOError as e:
-        logger.error(f"write param failed: {e}")
-        raise
-
 def obj(params_df: pd.DataFrame) -> np.ndarray:
-    pass
+    """
+    Objective function for HEBO.
+    Takes parameters suggested by HEBO, runs the simulation, calculates objectives
+    (minimize -UGB, minimize Area) and constraints (<= 0), and returns them.
+    """
+    if sim_platform_global is None:
+        logger.error("SimulatePlatform is not initialized. Cannot run objective function.")
+        # Return penalties for all objectives and constraints for all suggestions
+        num_suggestions = params_df.shape[0]
+        # Objectives: -UGB, Area. Constraints: 50-PM, GM+10, 80-DCGain, IOPA-3
+        num_metrics = 2 + 4
+        # Use large values for minimization objectives and positive values for constraints
+        penalties = np.array([[1e10, 1e10, 1e6, 1e6, 1e6, 1e6]] * num_suggestions)
+        return penalties
+
+    results = []
+    current_pid = os.getpid() # Get process ID for unique filenames
+
+    for index, row in params_df.iterrows():
+        try:
+            param_series = row # The row is a pandas Series
+            logger.info(f"Evaluating parameters (index {index}):\n{param_series.to_string()}")
+
+            # 1. Calculate Area (Objective 2 - Minimize)
+            # Use the numerical values directly from the Series (row)
+            area = calculate_area(param_series)
+            if not np.isfinite(area):
+                 logger.warning(f"Area calculation resulted in non-finite value ({area}). Setting penalty.")
+                 area = 1e10 # Penalize non-finite area
+
+            # 2. Prepare parameters for simulation file
+            # parse_hebo_params expects a DataFrame, convert the Series row back
+            param_dict_for_file = parse_hebo_params(param_series.to_frame().T)
+
+            # 3. Write temporary parameter file
+            temp_param_file = os.path.join(PARAMS_BASE_DIR, f"temp_params_{current_pid}_{index}.txt")
+            write_param_file(param_dict_for_file, temp_param_file)
+
+            # Check if file was created successfully
+            if not os.path.exists(temp_param_file):
+                 logger.error(f"Failed to create temporary parameter file: {temp_param_file}")
+                 raise IOError("Temp file creation failed")
+
+
+            # 4. Read parameters for simulation platform
+            # Ensure dummy_devices list is correct or empty if not needed
+            parameters_for_sim = read_parameters(temp_param_file, dummy_devices=[])
+
+            # 5. Run Simulation
+            # Use the global instance
+            sim_platform_global.only_set_params(parameters_for_sim)
+            scores = sim_platform_global.evaluate() # Assume returns dict or object
+
+             # Check if simulation succeeded and returned scores
+            if scores is None:
+                 logger.warning(f"Simulation failed for parameters index {index}. Returning penalties.")
+                 raise ValueError("Simulation returned None")
+
+
+            # 6. Extract results (ensure keys match what evaluate() returns)
+            # Handle potential KeyError if scores structure is different
+            ugb = scores.get('UGB', 0.0)        # Objective 1: Maximize UGB -> Minimize -UGB
+            pm = scores.get('PM', 0.0)         # Constraint 1: PM >= 50 -> 50 - PM <= 0
+            gm = scores.get('GM', 0.0)         # Constraint 2: GM <= -10 -> GM + 10 <= 0
+            dc_gain = scores.get('DCGain', 0.0) # Constraint 3: DCGain > 80 -> 80 - DCGain <= 0
+            i_opa = scores.get('IOPA', 0.0)     # Constraint 4: IOPA <= 3mA -> IOPA - 3 <= 0
+
+            # Unit Conversion Check: Assume evaluate() returns I_OPA in mA as required by constraint 
+            # If evaluate() returns in Amps, convert: i_opa = i_opa * 1000
+
+            # Log extracted scores
+            logger.info(f"Scores index {index}: UGB={ugb}, Area={area}, PM={pm}, GM={gm}, DCGain={dc_gain}, IOPA={i_opa}")
+
+            # Handle non-finite simulation results with penalties
+            if not all(np.isfinite([ugb, pm, gm, dc_gain, i_opa])):
+                 logger.warning(f"Non-finite score(s) detected for index {index}. Returning penalties.")
+                 raise ValueError("Non-finite simulation score")
+
+
+            # 7. Calculate HEBO objectives (minimization form) and constraints (<= 0 form)
+            obj1 = -ugb # Minimize negative UGB (Maximize UGB)
+            obj2 = area  # Minimize Area
+
+            # Constraints 
+            c1 = 50.0 - pm    # PM >= 50
+            c2 = gm + 10.0  # GM <= -10
+            c3 = 80.0 - dc_gain # DCGain > 80 (using <= 0 for BO)
+            c4 = i_opa - 3.0  # IOPA <= 3mA
+
+            # Append results for this parameter set: [obj1, obj2, c1, c2, c3, c4]
+            results.append([obj1, obj2, c1, c2, c3, c4])
+
+        except Exception as e:
+            logger.error(f"Error evaluating parameters index {index}: {e}. Appending penalties.")
+            # Append penalty values if any step fails
+            # Objectives: -UGB, Area. Constraints: 50-PM, GM+10, 80-DCGain, IOPA-3
+            penalties = [1e10, 1e10, 1e6, 1e6, 1e6, 1e6] # Large objectives, positive constraints
+            results.append(penalties)
+        finally:
+            # 8. Clean up temporary file
+            if 'temp_param_file' in locals() and os.path.exists(temp_param_file):
+                try:
+                    os.remove(temp_param_file)
+                except OSError as e:
+                    logger.warning(f"Could not remove temporary file {temp_param_file}: {e}")
+
+    # Convert results list to NumPy array
+    results_array = np.array(results)
+    logger.debug(f"Objective function returning array:\n{results_array}")
+    return results_array
 
 def parse_hebo_params(param_df: pd.DataFrame) -> Dict[str, str]:
     """
@@ -187,7 +256,7 @@ def parse_hebo_params(param_df: pd.DataFrame) -> Dict[str, str]:
     for col in param_df.columns:
         # 拆分列名：如"M1_W"→器件名"M1"、参数名"W"
         if "_" not in col:
-            logging.warning(f"无效参数名：{col}，跳过")
+            logging.warning(f"valid param name：{col}，skip")
             continue
         inst_name, param_type = col.split("_", 1)
         param_value = param_df[col].iloc[0]  # 取单一样本值
@@ -203,7 +272,7 @@ def parse_hebo_params(param_df: pd.DataFrame) -> Dict[str, str]:
             # 电阻Segment，整数，无单位
             param_dict[f"{inst_name}_{param_type}"] = str(int(round(param_value)))
         else:
-            logging.warning(f"未知参数类型：{param_type}，跳过")
+            logging.warning(f"unkonwn param type：{param_type}，skip")
     return param_dict
 
 def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
@@ -236,7 +305,7 @@ def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
     for mirror_key, ref_key in mirror_params.items():
         if ref_key in param_dict:
             param_dict[mirror_key] = param_dict[ref_key]
-            print(f"镜像参数 {mirror_key} 使用参考参数 {ref_key} 的值")
+            print(f"mir param {mirror_key} use ref param {ref_key}'s value")
 
     with open(output_path, "w", encoding="utf-8") as f:
         for line in base_lines:
@@ -260,36 +329,45 @@ def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
             else:
                 f.write(raw_line + "\n")
     print(f"Generated temporary parameter file: {output_path}")
-    logging.info(f"临时参数文件生成：{output_path}")
+    logging.info(f"temp file generate：{output_path}")
+
 
 def main():
-    # Extract parameters from files
+    # 提取初始参数
     initial_params = extract_parameters()
-    print("Initial Parameters:")
-    print(initial_params)
-    # Build design space for HEBO
+    print("Initial Parameters:", initial_params)
+
+    # 构建设计空间
     design_space = build_design_space(initial_params)
     sample = design_space.sample(5)
-    hebo_param = parse_hebo_params(sample)
-    write_param_file(hebo_param, os.path.join(PARAMS_BASE_DIR, "temp_params.txt"))
-    # print("Sampled Design Space:")
-    # print(sample)
-    # print("HEBO Parameters:")
-    # print(hebo_param)
+    hebo_param = parse_hebo_params(sample) # eg. {'NM7_l': '0.805u', 'NM7_fw': '11.0u', ...},转为字典
 
-
-    x,xe = design_space.transform(sample)
-    # print("Transformed Sampled Data (x):")
-    # print(x)
-    # print("Transformed Sampled Data (xe):")
-    # print(xe)
-    # write_param_file(sample, initial_params, "test")
-
+    # 写入参数文件
+    temp_param_file = "temp_params.txt"
+    write_param_file(hebo_param, temp_param_file)
+    # 读取参数文件以供仿真平台使用
+    parameters = read_parameters(temp_param_file, dummy_devices=[])
     
-    # Initialize HEBO optimizer
-    # bo_optimizer = BO(design_space)
-    
-    # Placeholder for further optimization steps
-    # ...
+    # 初始化 SimulatePlatform
+    sim_platform = SimulatePlatform(
+        ae_lib="my_library",
+        ae_cell="my_cell",
+        ae_view="my_view",
+        mde_cell="my_mde_cell",
+        mde_view="my_mde_view",
+        output_path="./output",
+        output_file="results.txt"
+    )
+
+    # 设置参数并运行仿真
+    sim_platform.only_set_params(parameters) # eg. set parameters using specific param_file
+
+    scores = sim_platform.evaluate() # eg. get simulation scores,
+    print("Simulation Scores:", scores)
+    with open("simulation_scores.txt", "w") as score_file:
+        for score in scores:
+            score_file.write(f"{score}\n")
+    print("Simulation scores written to simulation_scores.txt")
+
 if __name__ == "__main__":
     main()

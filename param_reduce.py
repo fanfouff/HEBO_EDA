@@ -114,22 +114,7 @@ def identify_current_mirrors(device_connections):
 
     return current_mirrors_XX,current_mirrors
 
-def generate_mapping(current_mirrors_XX):
-    """
-    generate current mirror structure mapping
-    """
-    mapping = {}
-    for idx, cm in enumerate(current_mirrors_XX, 1):
-        pair_key = f"Current_Mirror_{idx}"
-        mapping[pair_key] = {
-            'Reference_Tube': cm['reference_tube'],
-            'Mirror_Tube': cm['mirror_tube'],
-            'Transistor_Type': cm['transistor_type'],
-            'Common_Gate_Node': cm['common_connections']['Gate'],
-            'Common_Source_Node': cm['common_connections']['Source'],
-            'Common_Body_Node': cm['common_connections']['Body']
-        }
-    return mapping
+
 
 def main():
     # 1. parse the graph_eda.txt file
@@ -149,30 +134,16 @@ def main():
     if not current_mirrors_XX:
         print("No simple current mirror structures identified")
         return
-
-    # 3. generate mapping
-    cm_mapping = generate_mapping(current_mirrors_XX)
-
-    # 4. output results
-    print("Identified simple current mirror structure mapping:")
-    print("=" * 80)
-    for cm_key, cm_info in cm_mapping.items():
-        print(f"\n{cm_key}:")
-        for key, value in cm_info.items():
-            print(f"  {key}: {value}")
-    print("\n" + "=" * 80)
-    # 5. output the reduced parameter list
+   # 3. output the reduced parameter list
     print("\nReduced parameter list for current mirror structures:")
     with open("instances.txt","r") as f:
         all_instances = [line.strip() for line in f.readlines()]
-    for cm_key, cm_info in cm_mapping.items():
-        if cm_info['Mirror_Tube'] in all_instances:
-            all_instances.remove(cm_info['Reference_Tube'])
     with open("reduced_instances.txt", "w") as out_f:
         for item in all_instances:
             out_f.write(f"{item}\n")
     print("all_instances:", all_instances)
     print("Reduced instance list written to reduced_instances.txt")
+    print("reduce from total",len(all_instances),"to",len(all_instances)-len(current_mirrors))
     with open("mirror_pairs.txt","w") as f:
         for cm in current_mirrors:
             f.write(f"{cm[0]},{cm[1]}\n")

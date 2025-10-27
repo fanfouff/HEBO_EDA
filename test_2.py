@@ -44,7 +44,7 @@ x,xe = space.transform(samp)
 print(f'param x:{x.shape}, xe:{xe.shape}')
 from hebo.optimizers.general import GeneralBO
 conf = {}
-conf['num_epochs'] = 100
+conf['num_epochs'] = 10
 opt = GeneralBO(space, num_obj, num_constr, model_config = conf)
 import time
 start_time = time.time()
