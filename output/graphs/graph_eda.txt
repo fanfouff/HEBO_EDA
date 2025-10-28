@@ -1,0 +1,327 @@
+Instance: PM0
+PM0 Drain connect,O1
+PM0 Gate connect,VIN+
+PM0 Source connect,net23
+PM0 Body connect,VDDA
+Instance: NM26
+NM26 Drain connect,IN4
+NM26 Body connect,SUB
+NM26 Gate connect,VB2
+NM26 Source connect,net19
+Instance: NM17
+NM17 Drain connect,net1
+NM17 Body connect,SUB
+NM17 Gate connect,net1
+NM17 Source connect,GNDA
+Instance: NM0
+NM0 Drain connect,VB3
+NM0 Body connect,SUB
+NM0 Gate connect,VB2
+NM0 Source connect,net6
+Instance: NM20
+NM20 Drain connect,net8
+NM20 Body connect,SUB
+NM20 Gate connect,O1
+NM20 Source connect,gnd!
+Instance: NM24
+NM24 Drain connect,IN3
+NM24 Body connect,SUB
+NM24 Gate connect,VB2
+NM24 Source connect,net14
+Instance: NM19
+NM19 Drain connect,net13
+NM19 Body connect,SUB
+NM19 Gate connect,VB1
+NM19 Source connect,GNDA
+Instance: NM2
+NM2 Drain connect,VOUT+
+NM2 Body connect,SUB
+NM2 Gate connect,IN2
+NM2 Source connect,O2
+Instance: PM6
+PM6 Drain connect,VOUT+
+PM6 Gate connect,IN3
+PM6 Source connect,O3
+PM6 Body connect,VDDA
+Instance: PM11
+PM11 Drain connect,net30
+PM11 Gate connect,VB3
+PM11 Source connect,net31
+PM11 Body connect,VDDA
+Instance: NM28
+NM28 Drain connect,net27
+NM28 Body connect,SUB
+NM28 Gate connect,IREF
+NM28 Source connect,GNDA
+Instance: PM19
+PM19 Drain connect,net1
+PM19 Gate connect,net32
+PM19 Source connect,net2
+PM19 Body connect,VDDA
+Instance: PM23
+PM23 Drain connect,net12
+PM23 Gate connect,VB4
+PM23 Source connect,VDDA
+PM23 Body connect,VDDA
+Instance: PM12
+PM12 Drain connect,net29
+PM12 Gate connect,VB3
+PM12 Source connect,net30
+PM12 Body connect,VDDA
+Instance: PM9
+PM9 Drain connect,VB1
+PM9 Gate connect,net27
+PM9 Source connect,VDDA
+PM9 Body connect,VDDA
+Instance: PM7
+PM7 Drain connect,VB2
+PM7 Gate connect,net27
+PM7 Source connect,VDDA
+PM7 Body connect,VDDA
+Instance: NM18
+NM18 Drain connect,O2
+NM18 Body connect,SUB
+NM18 Gate connect,VB1
+NM18 Source connect,GNDA
+Instance: C6
+C6 Body connect,net24
+C6 Body connect,VOUT+
+Instance: C4
+C4 Body connect,net4
+C4 Body connect,VOUT+
+Instance: NM14
+NM14 Drain connect,net16
+NM14 Body connect,SUB
+NM14 Gate connect,VB2
+NM14 Source connect,GNDA
+Instance: R3
+R3 Body connect,net5
+R3 Body connect,O1
+Instance: NM4
+NM4 Drain connect,O1
+NM4 Body connect,SUB
+NM4 Gate connect,VCON
+NM4 Source connect,GNDA
+Instance: NM27
+NM27 Drain connect,IREF
+NM27 Body connect,SUB
+NM27 Gate connect,IREF
+NM27 Source connect,GNDA
+Instance: PM14
+PM14 Drain connect,VB3
+PM14 Gate connect,VB3
+PM14 Source connect,net7
+PM14 Body connect,VDDA
+Instance: PM25
+PM25 Drain connect,net15
+PM25 Gate connect,O3
+PM25 Source connect,VDDA
+PM25 Body connect,VDDA
+Instance: PM27
+PM27 Drain connect,net20
+PM27 Gate connect,O4
+PM27 Source connect,VDDA
+PM27 Body connect,VDDA
+Instance: NM9
+NM9 Drain connect,VB2
+NM9 Body connect,SUB
+NM9 Gate connect,VB2
+NM9 Source connect,net28
+Instance: NM8
+NM8 Drain connect,net10
+NM8 Body connect,SUB
+NM8 Gate connect,VB1
+NM8 Source connect,GNDA
+Instance: PM5
+PM5 Drain connect,O4
+PM5 Gate connect,VB4
+PM5 Source connect,VDDA
+PM5 Body connect,VDDA
+Instance: R8
+R8 Body connect,net0
+R8 Body connect,VOUT-
+Instance: PM10
+PM10 Drain connect,net31
+PM10 Gate connect,VB3
+PM10 Source connect,VDDA
+PM10 Body connect,VDDA
+Instance: NM7
+NM7 Drain connect,VB4
+NM7 Body connect,SUB
+NM7 Gate connect,VB2
+NM7 Source connect,net10
+Instance: PM15
+PM15 Drain connect,net2
+PM15 Gate connect,VB4
+PM15 Source connect,VDDA
+PM15 Body connect,VDDA
+Instance: R1
+R1 Body connect,net32
+R1 Body connect,net0
+Instance: NM13
+NM13 Drain connect,net17
+NM13 Body connect,SUB
+NM13 Gate connect,VB2
+NM13 Source connect,net16
+Instance: PM16
+PM16 Drain connect,net9
+PM16 Gate connect,VB4
+PM16 Source connect,VDDA
+PM16 Body connect,VDDA
+Instance: PM24
+PM24 Drain connect,IN3
+PM24 Gate connect,VB3
+PM24 Source connect,net15
+PM24 Body connect,VDDA
+Instance: PM18
+PM18 Drain connect,VB4
+PM18 Gate connect,VB3
+PM18 Source connect,net26
+PM18 Body connect,VDDA
+Instance: C7
+C7 Body connect,net25
+C7 Body connect,VOUT-
+Instance: PM26
+PM26 Drain connect,IN4
+PM26 Gate connect,VB3
+PM26 Source connect,net20
+PM26 Body connect,VDDA
+Instance: PM22
+PM22 Drain connect,IN2
+PM22 Gate connect,VB3
+PM22 Source connect,net12
+PM22 Body connect,VDDA
+Instance: NM22
+NM22 Drain connect,IN2
+NM22 Body connect,SUB
+NM22 Gate connect,VB2
+NM22 Source connect,net11
+Instance: PM17
+PM17 Drain connect,net26
+PM17 Gate connect,VB4
+PM17 Source connect,VDDA
+PM17 Body connect,VDDA
+Instance: PM8
+PM8 Drain connect,net27
+PM8 Gate connect,net27
+PM8 Source connect,VDDA
+PM8 Body connect,VDDA
+Instance: NM15
+NM15 Drain connect,VB1
+NM15 Body connect,SUB
+NM15 Gate connect,VB2
+NM15 Source connect,net13
+Instance: PM4
+PM4 Drain connect,VOUT-
+PM4 Gate connect,IN4
+PM4 Source connect,O4
+PM4 Body connect,VDDA
+Instance: NM5
+NM5 Drain connect,O2
+NM5 Body connect,SUB
+NM5 Gate connect,VCON
+NM5 Source connect,GNDA
+Instance: C2
+C2 Body connect,net32
+C2 Body connect,VOUT-
+Instance: NM25
+NM25 Drain connect,net19
+NM25 Body connect,SUB
+NM25 Gate connect,VB1
+NM25 Source connect,gnd!
+Instance: C3
+C3 Body connect,net32
+C3 Body connect,VOUT+
+Instance: PM21
+PM21 Drain connect,IN1
+PM21 Gate connect,VB3
+PM21 Source connect,net9
+PM21 Body connect,VDDA
+Instance: C5
+C5 Body connect,net5
+C5 Body connect,VOUT-
+Instance: PM20
+PM20 Drain connect,VCON
+PM20 Gate connect,VCM
+PM20 Source connect,net2
+PM20 Body connect,VDDA
+Instance: R6
+R6 Body connect,net3
+R6 Body connect,VOUT+
+Instance: PM1
+PM1 Drain connect,O2
+PM1 Gate connect,VIN-
+PM1 Source connect,net23
+PM1 Body connect,VDDA
+Instance: NM16
+NM16 Drain connect,VCON
+NM16 Body connect,SUB
+NM16 Gate connect,VCON
+NM16 Source connect,GNDA
+Instance: NM3
+NM3 Drain connect,O1
+NM3 Body connect,SUB
+NM3 Gate connect,VB1
+NM3 Source connect,GNDA
+Instance: PM3
+PM3 Drain connect,O3
+PM3 Gate connect,VB4
+PM3 Source connect,VDDA
+PM3 Body connect,VDDA
+Instance: R0
+R0 Body connect,net32
+R0 Body connect,net3
+Instance: NM12
+NM12 Drain connect,IN1
+NM12 Body connect,SUB
+NM12 Gate connect,VB2
+NM12 Source connect,net8
+Instance: NM11
+NM11 Drain connect,net18
+NM11 Body connect,SUB
+NM11 Gate connect,VB2
+NM11 Source connect,net17
+Instance: NM23
+NM23 Drain connect,net14
+NM23 Body connect,SUB
+NM23 Gate connect,VB1
+NM23 Source connect,gnd!
+Instance: PM2
+PM2 Drain connect,net23
+PM2 Gate connect,VB4
+PM2 Source connect,VDDA
+PM2 Body connect,VDDA
+Instance: R4
+R4 Body connect,O3
+R4 Body connect,net24
+Instance: NM6
+NM6 Drain connect,net6
+NM6 Body connect,SUB
+NM6 Gate connect,VB1
+NM6 Source connect,GNDA
+Instance: NM10
+NM10 Drain connect,net28
+NM10 Body connect,SUB
+NM10 Gate connect,VB2
+NM10 Source connect,net18
+Instance: NM21
+NM21 Drain connect,net11
+NM21 Body connect,SUB
+NM21 Gate connect,O2
+NM21 Source connect,gnd!
+Instance: R2
+R2 Body connect,net4
+R2 Body connect,O2
+Instance: PM13
+PM13 Drain connect,net7
+PM13 Gate connect,VB3
+PM13 Source connect,net29
+PM13 Body connect,VDDA
+Instance: NM1
+NM1 Drain connect,VOUT-
+NM1 Body connect,SUB
+NM1 Gate connect,IN1
+NM1 Source connect,O1
+Instance: R5
+R5 Body connect,O4
+R5 Body connect,net25

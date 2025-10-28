@@ -1,123 +1,122 @@
-![](hebo.png)
+这是一个基于您提供的Python脚本生成的项目自述文件（README），旨在说明这个模拟电路尺寸优化工具的功能和使用流程。
+
+-----
+
+# 模拟电路尺寸自动优化框架
+
+## 1\. 项目简介
+
+本项目是一个用于模拟电路（如运算放大器 OPA）器件尺寸参数的自动化优化框架。
+
+它基于 Python，结合了黑盒优化库 **HEBO** (Bayesian Optimization) 和 **PyAether** (EDA 平台封装接口)，以实现多目标、带约束的电路性能优化。
+
+该框架的核心流程包括：自动提取电路拓扑、识别对称结构（如电流镜）以缩减参数空间、以及运行贝叶斯优化循环来寻找帕累托最优解。
+
+## 2\. 主要功能
+
+  * **电路拓扑提取** (`get_graph.py`): 自动从 EDA 数据库 (PyAether) 中提取电路的实例和引脚连接关系 (G, D, S, B)，并保存为文本文件。
+  * **参数空间缩减** (`param_reduce.py`): 自动解析拓扑文件，识别电流镜等对称结构，并将对称器件的参数进行绑定，以有效减少优化变量的数量。
+  * **多目标优化** (`HEBO_EDA.py`):
+      * 使用 HEBO 库进行高效的贝叶斯优化。
+      * 支持**多目标**定义（例如：最大化 `UGB`、最小化 `Area`）。
+      * 支持**约束条件**定义（例如：`Phase_Margin >= 50`, `Gain_Margin <= -10`, `DCGain >= 80`, `IOPA <= 3.0`）。
+  * **EDA 平台接口** (`optimization.py`):
+      * 封装了 `SimulatePlatform` 类，用于与 PyAether 交互。
+      * 实现了参数设置、调用仿真器运行、以及自动解析仿真结果（如 UGB, PM, GM 等）的完整流程。
+  * **灵活的配置** (`config.py`): 通过配置文件管理所有输入和输出路径。
+
+## 3\. 项目文件结构
+
 ```
-pip install HEBO
+.
+├── HEBO_EDA.py             # 优化的主脚本，负责HEBO优化循环
+├── optimization.py         # 封装了SimulatePlatform类，用于调用EDA工具进行仿真和评估
+├── get_graph.py            # 步骤一：用于从EDA数据库提取电路拓扑
+├── param_reduce.py         # 步骤二：用于分析拓扑，识别电流镜，缩减参数
+├── config.py               # 配置文件，定义所有文件和目录路径
+├── counter.py              # 计数器工具，用于生成唯一的运行ID
+├── case1_extractcdfVal_0.txt # [输入] 基础参数文件模板
+└── output/                 # [输出] 存放所有生成的结果
+    ├── graphs/
+    │   ├── graph_eda.txt     # 拓扑连接关系
+    │   └── instances.txt   # 实例列表
+    ├── reduced/
+    │   ├── reduced_instances.txt # 缩减后的实例列表
+    │   └── mirror_pairs.txt    # 识别出的电流镜对
+    ├── results/
+    │   └── hebo_pareto_results.csv # 最终的帕累托最优解
+    └── temp/
+        ├── run_counter.txt   # 运行次数计数器
+        ├── results_X.csv     # 每次迭代的性能指标
+        └── params_X.csv      # 每次迭代的参数
 ```
-# README
 
-Bayesian optimsation library developed by Huawei Noahs Ark Decision Making and Reasoning (DMnR) lab. The <strong> winning submission </strong> to the [NeurIPS 2020 Black-Box Optimisation Challenge](https://slideslive.com/38942471/black-box-optimization-challenge). 
+## 4\. 使用流程
 
-Summary             |  Ablation
-:-------------------------:|:-------------------------:
-[Results](https://github.com/huawei-noah/HEBO/blob/master/HEBO/summary_plot2.pdf) | [Results](https://github.com/huawei-noah/HEBO/blob/master/HEBO/summary_ablation2.pdf)
+### 步骤 0：环境准备
 
-# Contributors 
+1.  确保 `pyAether` 等 EDA 工具的 Python API 环境已正确配置。
+2.  安装所需的 Python 依赖库：
+    ```bash
+    pip install numpy pandas joblib pymoo hebo_optimizer
+    ```
+3.  确保 `case1_extractcdfVal_0.txt` 文件存在，并包含电路的完整初始参数。
+4.  检查 `config.py` 中的 `OUTPUT_DIR["base"]` 路径是否正确指向 `case1_extractcdfVal_0.txt`。
 
-<strong> Alexander I. Cowen-Rivers, Wenlong Lyu, Rasul Tutunov, Zhi Wang, Antoine Grosnit, Ryan Rhys Griffiths, Alexandre Max Maraval, Hao Jianye, Jun Wang, Jan Peters, Haitham Bou Ammar </strong>
+### 步骤 1：提取电路拓扑
 
-## Installation
-
-You can install HEBO from pypi by
+运行 `get_graph.py` 脚本。此脚本将连接 EDA 工具，打开指定的设计（在脚本中硬编码为 `lib="2025_EDA_case1", cell="OPA"`），并提取所有实例的连接信息。
 
 ```bash
-pip install HEBO
+python get_graph.py
 ```
 
-You can also build from source code to obtain our latest update:
+  * **输出**: `output/graphs/graph_eda.txt` 和 `output/graphs/instances.txt`。
+
+### 步骤 2：缩减参数空间
+
+运行 `param_reduce.py` 脚本。此脚本会读取上一步生成的 `graph_eda.txt`，分析连接关系，自动识别电流镜。
 
 ```bash
-cd HEBO
-pip install -e .
+python param_reduce.py
 ```
 
+  * **输出**: `output/reduced/reduced_instances.txt` 和 `output/reduced/mirror_pairs.txt`。
+  * `HEBO_EDA.py` 会读取这些文件，以确保在优化时对电流镜的参考管和镜像管使用相同的参数值。
 
-## Documentation
+### 步骤 3：执行自动优化
 
-Online documentation can be seen [here](https://hebo.readthedocs.io/en/latest/)
-
-You can also build the documentation by your self
+运行 `HEBO_EDA.py` 脚本，启动贝叶斯优化流程。
 
 ```bash
-pip install -r dev-requirements.txt
-cd doc
-make html
+python HEBO_EDA.py
 ```
 
-## Demo
+  * 脚本将首先进行 `n_init` 次（默认为1次）随机采样作为热启动。
+  * 然后，它将进入 `num_iterations` 次（默认为10次）的贝叶斯优化迭代。
+  * 在每次迭代中，HEBO 会建议新的参数点，脚本会：
+    1.  调用 `evaluate_single_point` 函数。
+    2.  生成临时的参数文件。
+    3.  实例化 `SimulatePlatform` 并调用 `evaluate()` 来运行仿真。
+    4.  收集仿真结果 (UGB, PM, Area 等)。
+    5.  计算目标和约束值，并反馈给 HEBO。
+  * 所有中间参数和结果都保存在 `output/temp/` 目录中。
 
-```python
-import pandas as pd
-import numpy  as np
-from hebo.design_space.design_space import DesignSpace
-from hebo.optimizers.hebo import HEBO
+### 步骤 4：查看结果
 
-def obj(params : pd.DataFrame) -> np.ndarray:
-    return ((params.values - 0.37)**2).sum(axis = 1).reshape(-1, 1)
-        
-space = DesignSpace().parse([{'name' : 'x', 'type' : 'num', 'lb' : -3, 'ub' : 3}])
-opt   = HEBO(space)
-for i in range(5):
-    rec = opt.suggest(n_suggestions = 4)
-    opt.observe(rec, obj(rec))
-    print('After %d iterations, best obj is %.2f' % (i, opt.y.min()))
-```
+优化循环完成后，脚本会计算所有满足约束的解的帕累托前沿（Pareto front），并将其保存。
 
-## Auto Tuning via Sklearn Estimator
+  * **最终结果**: `output/results/hebo_pareto_results.csv`。
+  * 此 CSV 文件包含了所有最优解的参数配置及其对应的性能指标（`obj_neg_UGB`, `obj_Area` 等）。
 
-```python
-from sklearn.datasets import load_boston
-from sklearn.ensemble import RandomForestRegressor
-from sklearn.metrics import r2_score, mean_squared_error
+## 5\. 关键配置说明
 
-from hebo.sklearn_tuner import sklearn_tuner
+如需调整优化设置，请修改 `HEBO_EDA.py`：
 
-space_cfg = [
-    {'name' : 'max_depth', 'type' : 'int', 'lb' : 1, 'ub' : 20},
-    {'name' : 'min_samples_leaf', 'type' : 'num', 'lb' : 1e-4, 'ub' : 0.5},
-    {'name' : 'max_features', 'type' : 'cat', 'categories' : ['auto', 'sqrt', 'log2']},
-    {'name' : 'bootstrap', 'type' : 'bool'},
-    {'name' : 'min_impurity_decrease', 'type' : 'pow', 'lb' : 1e-4, 'ub' : 1.0},
-    ]
-X, y   = load_boston(return_X_y = True)
-result = sklearn_tuner(RandomForestRegressor, space_cfg, X, y, metric = r2_score, max_iter = 16)
-```
-
-## Test
-
-```bash
-pytest -v test/ --cov ./bo --cov-report term-missing --cov-config ./test/.coveragerc
-```
-
-## Reproduce Experimental Results
-
-- See `archived_submissions/hebo`, which is the exact submission that won the NeurIPS2020 Black-Box Optimsation Challenge.
-- Use `run_local.sh` in [bbo_challenge_starter_kit](https://github.com/rdturnermtl/bbo_challenge_starter_kit/) to reproduce `bayesmark` experiments, you can just drop `archived_submissions/hebo` to the `example_submissions` directory.
-- The `MACEBO` in `bo.optimizers.mace` is the same optimiser, with same hyperparameters but a modified interface (bayesmark dependency removed).
-
-
-## Features
-
-- Continuous, integer and categorical design parameters.
-- Constrained and multi-objective optimsation.
-- Contextual optimsation.
-- Multiple surrogate models including GP, RF and BNN.
-- Modular and flexible Bayesian Optimisation building blocks.
-
-
-## Cite Us
-
-Cowen-Rivers, Alexander I., et al. "An Empirical Study of Assumptions in Bayesian Optimisation." arXiv preprint arXiv:2012.03826 (2021).
-
-## BibTex
-```
-@article{Cowen-Rivers2022-HEBO,
-author = {Cowen-Rivers, Alexander and Lyu, Wenlong and Tutunov, Rasul and Wang, Zhi and Grosnit, Antoine and Griffiths, Ryan-Rhys and Maravel, Alexandre and Hao, Jianye and Wang, Jun and Peters, Jan and Bou Ammar, Haitham},
-year = {2022},
-month = {07},
-pages = {},
-title = {HEBO: Pushing The Limits of Sample-Efficient Hyperparameter Optimisation},
-volume = {74},
-journal = {Journal of Artificial Intelligence Research}
-}
-```
-
-
+  * **搜索空间**: `build_design_space` 函数中定义了每个参数（如 `m`, `l`, `fw`）的搜索上界 (`ub`) 和下界 (`lb`)。
+  * **目标与约束**: `evaluate_single_point` 函数的末尾定义了优化目标和约束。
+      * `obj1 = -ugb` (目标1：最小化负UGB，即最大化UGB)
+      * `obj2 = area` (目标2：最小化面积)
+      * `c1 = 50.0 - pm` (约束1：`50 - PM <= 0`，即 `PM >= 50`)
+      * ... (其他约束)
+  * **优化迭代次数**: `main()` 函数中的 `n_init`, `num_iterations`, 和 `suggestions_per_iter` 控制了总的仿真评估次数。

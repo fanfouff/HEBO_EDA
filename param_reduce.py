@@ -1,3 +1,5 @@
+import os
+from config import OUTPUT_DIR
 def parse_graph_file(file_path):
     """
     解析graph_eda.txt文件，提取器件的连接信息
@@ -118,7 +120,7 @@ def identify_current_mirrors(device_connections):
 
 def main():
     # 1. parse the graph_eda.txt file
-    graph_file = "./graph_eda.txt"
+    graph_file = os.path.join(OUTPUT_DIR["graph"], "graph_eda.txt")
     try:
         device_connections = parse_graph_file(graph_file)
         print(f"Successfully parsed connection information for {len(device_connections)} devices\n")
@@ -136,15 +138,15 @@ def main():
         return
    # 3. output the reduced parameter list
     print("\nReduced parameter list for current mirror structures:")
-    with open("instances.txt","r") as f:
+    with open(os.path.join(OUTPUT_DIR["graph"], "instances.txt"), "r") as f:
         all_instances = [line.strip() for line in f.readlines()]
-    with open("reduced_instances.txt", "w") as out_f:
+    with open(os.path.join(OUTPUT_DIR["reduce"], "reduced_instances.txt"), "w") as out_f:
         for item in all_instances:
             out_f.write(f"{item}\n")
     print("all_instances:", all_instances)
     print("Reduced instance list written to reduced_instances.txt")
     print("reduce from total",len(all_instances),"to",len(all_instances)-len(current_mirrors))
-    with open("mirror_pairs.txt","w") as f:
+    with open(os.path.join(OUTPUT_DIR["reduce"], "mirror_pairs.txt"), "w") as f:
         for cm in current_mirrors:
             f.write(f"{cm[0]},{cm[1]}\n")
     print("Current mirror pairs written to mirror_pairs.txt")
