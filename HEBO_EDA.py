@@ -395,13 +395,13 @@ def evaluate_single_point(param_series_tuple: Tuple[int, pd.Series]) -> List[flo
         dc_gain = scores.get('Gain_db', 0.0)
         i_opa = scores.get('I_OPA', 0.0)
 
-        logger.info(f"Scores (Index {index}): UGB={ugb:.2e}, Area={area:.2f}, PM={pm:.2f}, GM={gm:.2f}, DCGain={dc_gain:.2f}, IOPA={i_opa:.3f}")
+        logger.info(f"Scores (Index {index}): UGB={ugb:.2e}, total_area={area:.2f}, PM={pm:.2f}, GM={gm:.2f}, DCGain={dc_gain:.2f}, IOPA={i_opa:.3f}")
         result_scores_for_file = [ugb, pm, gm, dc_gain, i_opa]
 
         with open(all_result_y, "a") as csvfile:
             writer = csv.writer(csvfile)
             writer.writerow([f"Index_{index}"])
-            writer.writerow(['UGB', 'Phase_Margin', 'Gain_Margin', 'Gain_db', 'I_OPA'])
+            writer.writerow(['UGB', 'total_area', 'Phase_Margin', 'Gain_Margin', 'Gain_db', 'I_OPA'])
             writer.writerow(result_scores_for_file)
             writer.writerow([]) # 空行分隔
         logger.info(f"Saved detailed results to {all_result_y}")
@@ -522,8 +522,8 @@ def main():
         # -----------------------------------------------------------------
 
         # 6. 定义优化循环参数
-        num_iterations = 10       # 智能优化的迭代次数
-        suggestions_per_iter = 1  # 每次迭代“建议”多少个点 (并行评估)
+        num_iterations = 20       # 智能优化的迭代次数
+        suggestions_per_iter = 3  # 每次迭代“建议”多少个点 (并行评估)
         
         logger.info(f"Iterations: {num_iterations}, Suggestions per iteration: {suggestions_per_iter}")
         # 总评估次数 = n_init + (num_iterations * suggestions_per_iter)
@@ -563,7 +563,7 @@ def main():
 
         end_time = time.time()
         logger.info(f"--- Optimization Finished ---")
-        logger.info(f"Total optimization time (BO loop only): {end_time - start_time:.2f} seconds")
+        print(f"Total optimization time (BO loop only): {end_time - start_time:.2f} seconds")
 
         # 8. 提取并保存最终的帕累托前沿
         if opt.y is not None and len(opt.y) > 0:

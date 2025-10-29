@@ -10,6 +10,17 @@ OUTPUT_DIR = {
     "temp": os.path.join(BASE_DIR, "output/temp"),
     "base": os.path.join(BASE_DIR, "case1_extractcdfVal_0.txt") # eg. ./case1_extractcdfVal_0.txt
 }
+OUTPUT_MUTI_DIR = {
+    "graph": os.path.join(BASE_DIR, "output/graphs"),
+    "reduce": os.path.join(BASE_DIR, "output/reduced"),
+    "results": os.path.join(BASE_DIR, "output/results_muti"),
+    "temp": os.path.join(BASE_DIR, "output/temp_muti"),
+    "base": os.path.join(BASE_DIR, "case1_extractcdfVal_0.txt") # eg. ./case1_extractcdfVal_0.txt
+}
 # 确保输出目录存在
 for dir_path in OUTPUT_DIR.values():
-    os.makedirs(dir_path, exist_ok=True)
+    if dir_path != OUTPUT_DIR["base"]:
+        os.makedirs(dir_path, exist_ok=True)
+for dir_path in OUTPUT_MUTI_DIR.values():
+    if dir_path != OUTPUT_MUTI_DIR["base"]:
+        os.makedirs(dir_path, exist_ok=True)
