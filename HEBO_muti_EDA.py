@@ -17,7 +17,7 @@ import argparse # <-- 2. 新增：用于类型提示
 from config import OUTPUT_MUTI_DIR
 import threading # 用于在文件名中添加线程/进程ID
 from joblib import Parallel, delayed # <<< 导入并行库
-from optimization_muti import monitor_processes
+from optimization_multi import monitor_processes
 # 获取当前脚本所在目录
 current_dir = os.path.dirname(os.path.abspath(__file__))
 # 拼接HEBO库的根目录（假设HEBO文件夹与当前脚本在同一级）
@@ -47,13 +47,12 @@ def parse_arguments():
     parser.add_argument('--ae_view', required=True, help='Aether view name')
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
-    parser.add_argument('--param_file', required=True, help='Parameter file path')
-    parser.add_argument('--output_path', required=True, help='Output directory path')
-    parser.add_argument('--output_file', required=True, help='Output file name')
+    parser.add_argument('--param_file', help='Parameter file path', default=f"{os.path.join(OUTPUT_MUTI_DIR['base'])}")
+    parser.add_argument('--output_path', help='Output directory path',default = f"./case1_results")
+    # parser.add_argument('--output_file', required=True, help='Output file name',default = "output.log")
 
     # Optional parameters
-    parser.add_argument('--ae_parallel', type=int, default=5,
-                       help='Number of parallel processes for Aether simulations')
+    
     parser.add_argument('--process', type=int, default=1,
                         help='Number of process')
     parser.add_argument('--verbose', action='store_true',
@@ -769,7 +768,7 @@ if __name__ == "__main__":
     try:
         args_for_copy = parse_arguments()
         if hasattr(args_for_copy, 'copy') and args_for_copy.copy: # --copy 参数,hasattr 检查属性是否存在
-             from optimization_muti import copy_multi_process_libs 
+             from HEBO.HEBO.optimization_multi import copy_multi_process_libs 
              copy_multi_process_libs(args_for_copy)
              logger.info("Library copy complete.")
         
