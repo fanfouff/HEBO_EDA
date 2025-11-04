@@ -1,4 +1,5 @@
 # 实现并行evaluation的HEBO多目标优化主程序
+import pyAether as ae
 import multiprocessing
 import numpy as np
 import pandas as pd
@@ -400,10 +401,31 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
     (已修改：返回 (hebo_results, log_dict) 以实现并行安全)
     """
     print(f"Child process {task_id} started: [PID={multiprocessing.current_process().pid}]")
-    index = param_dataframe.index[0]
-    param_series = param_dataframe.iloc[0].to_dict()
+    # Prepare empty params_dict and Defensive check: if an empty DataFrame was passed (e.g. requested more
+    # processes than suggestions), return penalty results immediately to avoid
+    # IndexError when accessing .index[0] or .iloc[0].
+    params_dict = {}
+    if param_dataframe is None or param_dataframe.empty:
+        logger.error(f"Empty parameter DataFrame received by evaluate_single_point (task_id={task_id}). Returning penalties.")
+        hebo_penalties = [1e10, 1e10, 1e6, 1e6, 1e6, 1e6]
+        log_data = {
+            "index": -1,
+            "UGB": 0.0, "total_area": 1e10, "Phase_Margin": 0.0, "Gain_Margin": 0.0, "Gain_db": 0.0, "I_OPA": 1e6,
+            "params": {},
+            "hebo_results": hebo_penalties,
+            "error": "empty_param_dataframe"
+        }
+        # Report back via status_queue so the parent process can collect results
+        try:
+            status_queue.put((task_id, "ERROR", f"{hebo_penalties}"))
+        except Exception:
+            pass
+        return hebo_penalties, log_data
+
+    index = param_dataframe.index[0] # eg. 
+    params_dict = param_dataframe.iloc[0].to_dict()
     rounded_values = {}
-    for key, value in param_series:
+    for key, value in params_dict.items():
         if isinstance(value, float):
             param_type = key.split('_')[-1]
             if param_type in ['l', 'w', 'fw', 'segW', 'segL']:
@@ -415,8 +437,8 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
         else:
             rounded_values[key] = value
     
-    param_series = pd.Series(rounded_values, name=param_dataframe.name) # eg.
-    params_dict = param_series.to_dict() # 为日志准备字典
+    param_series = pd.Series(rounded_values) # eg. 
+    #params_dict = param_series.to_dict() # 为日志准备字典
     # --- 四舍五入结束 ---
 
     current_pid = os.getpid()
@@ -457,7 +479,16 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
             raise IOError("Temp file creation failed")
 
         # 4. 读取参数文件到仿真平台
-        sim_platform_local.only_set_params(param_dict_for_file)
+        # `param_dict_for_file` 是 parse_hebo_params 的输出（字符串形式的值），
+        # 而 `SimulatePlatform.only_set_params` 期望的是从 read_parameters() 返回的
+        # Parameter 对象字典（具有 format_value 方法）。因此先用临时参数文件
+        # 调用 read_parameters 以得到正确的数据结构，然后再调用 only_set_params。
+        try:
+            parameters_for_sim = read_parameters(temp_param_file, dummy_devices=[])
+            sim_platform_local.only_set_params(parameters_for_sim)
+        except Exception as e:
+            logger.error(f"Failed to load parameters for simulation from {temp_param_file}: {e}")
+            raise
 
         # 5. 运行仿真
         scores = sim_platform_local.evaluate()
@@ -530,7 +561,7 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     Note: Parameter rounding is handled inside evaluate_single_point.
     """
     
-    logger.info(f"Evaluating {param_df.shape[0]} suggestions in parallel...")
+    #logger.info(f"Evaluating {param_df.shape[0]} suggestions in parallel...")
     results = []
     status_queue = multiprocessing.Queue()
         # Create child processes with different configurations
@@ -542,7 +573,13 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
         # copy lib
         # copy_args.ae_lib = copy_args.ae_lib + f"_task{i}"
         # ae.aeCopyLib(origin_args.ae_lib, copy_args.ae_lib)
-        param = param_df.iloc[i:i+1].copy() 
+        # Only create a task if the corresponding row exists. If the requested
+        # number of processes is greater than the number of suggestions,
+        # param_df.iloc[i:i+1] will be empty — avoid starting a process in that case.
+        if i >= param_df.shape[0]:
+            logger.debug(f"Skipping worker {i}: no corresponding suggestion row (param_df has {param_df.shape[0]} rows)")
+            continue
+        param = param_df.iloc[i:i+1].copy()
         p = multiprocessing.Process(
             target=evaluate_single_point,
             args=(i, param, copy_args, status_queue),
