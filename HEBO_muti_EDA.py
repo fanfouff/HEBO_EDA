@@ -17,7 +17,7 @@ import argparse # <-- 2. 新增：用于类型提示
 from config import OUTPUT_MUTI_DIR
 import threading # 用于在文件名中添加线程/进程ID
 from joblib import Parallel, delayed # <<< 导入并行库
-from optimization_multi import monitor_processes
+from utils import monitor_processes
 # 获取当前脚本所在目录
 current_dir = os.path.dirname(os.path.abspath(__file__))
 # 拼接HEBO库的根目录（假设HEBO文件夹与当前脚本在同一级）
@@ -47,14 +47,15 @@ def parse_arguments():
     parser.add_argument('--ae_view', required=True, help='Aether view name')
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
-    parser.add_argument('--param_file', help='Parameter file path', default=f"{os.path.join(OUTPUT_MUTI_DIR['base'])}")
+    parser.add_argument('--param_file', help='Parameter file path',default= f"{os.path.join(OUTPUT_MUTI_DIR['base'])}")
+
     parser.add_argument('--output_path', help='Output directory path',default = f"./case1_results")
     # parser.add_argument('--output_file', required=True, help='Output file name',default = "output.log")
 
     # Optional parameters
     
     parser.add_argument('--process', type=int, default=1,
-                        help='Number of process')
+                        help='Number of process') 
     parser.add_argument('--verbose', action='store_true',
                        help='Enable verbose output for debugging')
     parser.add_argument('--copy', action='store_true',
@@ -393,17 +394,16 @@ def calculate_area(param_series: pd.Series) -> float:
     logger.debug(f"Calculated total area: {total_area}")
     return total_area
 
-def evaluate_single_point(task_id,param_series_tuple: Tuple[int, pd.Series],args:argparse.Namespace, status_queue) -> Tuple[List[float], Dict]:
+def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, status_queue) -> Tuple[List[float], Dict]:
     """
     一个辅助函数，用于评估 HEBO 建议的 *单个* 参数点。
     (已修改：返回 (hebo_results, log_dict) 以实现并行安全)
     """
     print(f"Child process {task_id} started: [PID={multiprocessing.current_process().pid}]")
-    index, param_series_original = param_series_tuple # 获取原始参数
-    
-    # --- 对参数值进行四舍五入 ---
+    index = param_dataframe.index[0]
+    param_series = param_dataframe.iloc[0].to_dict()
     rounded_values = {}
-    for key, value in param_series_original.items():
+    for key, value in param_series:
         if isinstance(value, float):
             param_type = key.split('_')[-1]
             if param_type in ['l', 'w', 'fw', 'segW', 'segL']:
@@ -415,7 +415,7 @@ def evaluate_single_point(task_id,param_series_tuple: Tuple[int, pd.Series],args
         else:
             rounded_values[key] = value
     
-    param_series = pd.Series(rounded_values, name=param_series_original.name)
+    param_series = pd.Series(rounded_values, name=param_dataframe.name) # eg.
     params_dict = param_series.to_dict() # 为日志准备字典
     # --- 四舍五入结束 ---
 
@@ -540,8 +540,8 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
         copy_args = copy.deepcopy(origin_args)
 
         # copy lib
-        copy_args.ae_lib = copy_args.ae_lib + f"_task{i}"
-        ae.aeCopyLib(origin_args.ae_lib, copy_args.ae_lib)
+        # copy_args.ae_lib = copy_args.ae_lib + f"_task{i}"
+        # ae.aeCopyLib(origin_args.ae_lib, copy_args.ae_lib)
         param = param_df.iloc[i:i+1].copy() 
         p = multiprocessing.Process(
             target=evaluate_single_point,
@@ -768,7 +768,7 @@ if __name__ == "__main__":
     try:
         args_for_copy = parse_arguments()
         if hasattr(args_for_copy, 'copy') and args_for_copy.copy: # --copy 参数,hasattr 检查属性是否存在
-             from HEBO.HEBO.optimization_multi import copy_multi_process_libs 
+             from utils import copy_multi_process_libs 
              copy_multi_process_libs(args_for_copy)
              logger.info("Library copy complete.")
         
