@@ -422,7 +422,7 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
             pass
         return hebo_penalties, log_data
 
-    index = param_dataframe.index[0] # eg. 
+    index = param_dataframe.index[0] # eg.
     params_dict = param_dataframe.iloc[0].to_dict()
     rounded_values = {}
     for key, value in params_dict.items():
@@ -552,6 +552,60 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
                 shutil.rmtree(local_output_path) 
             except OSError as e:
                 logger.warning(f"Could not remove temp simulation directory {local_output_path}: {e}")
+# def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Namespace) -> Tuple[np.ndarray, List[Dict]]:
+#     """
+#     Evaluate multiple parameter points in parallel using joblib.
+#     Input: param_df - DataFrame of HEBO suggested parameters
+#     Output: results_array - numpy array of shape (num_suggestions, num_objectives + num_constraints)
+#             log_dicts - list of log dictionaries for each evaluation
+#     Note: Parameter rounding is handled inside evaluate_single_point.
+#     """
+    
+#     #logger.info(f"Evaluating {param_df.shape[0]} suggestions in parallel...")
+#     results = []
+#     status_queue = multiprocessing.Queue()
+#         # Create child processes with different configurations
+#     processes = []
+#     for i in range(origin_args.process):
+#         # copy args
+#         copy_args = copy.deepcopy(origin_args)
+
+#         # copy lib
+#         # copy_args.ae_lib = copy_args.ae_lib + f"_task{i}"
+#         # ae.aeCopyLib(origin_args.ae_lib, copy_args.ae_lib)
+#         # Only create a task if the corresponding row exists. If the requested
+#         # number of processes is greater than the number of suggestions,
+#         # param_df.iloc[i:i+1] will be empty — avoid starting a process in that case.
+#         if i >= param_df.shape[0]:
+#             logger.debug(f"Skipping worker {i}: no corresponding suggestion row (param_df has {param_df.shape[0]} rows)")
+#             continue
+#         param = param_df.iloc[i:i+1].copy()
+#         p = multiprocessing.Process(
+#             target=evaluate_single_point,
+#             args=(i, param, copy_args, status_queue),
+#             name=f"Worker-{i}"
+#         )
+#         processes.append(p)
+#         p.start()
+#         print(f"\n\n======== Started task {i} ========")
+#     success = monitor_processes(processes, status_queue)
+                
+#         # Cleanup queue
+#     # 修改 evaluate_multiple_points 中的队列处理
+#     results = []
+#     while not status_queue.empty():
+#         item = status_queue.get()  # 一次读取完整元组
+#         if len(item) != 3:
+#             logger.warning(f"Invalid queue item format: {item}")
+#             continue
+#         task_id, status, result_str = item
+#         # 解析结果字符串（假设 result_str 是可序列化的）
+#         try:
+#             result = eval(result_str)  # 或使用 json 解析更安全
+#             results.append(result)
+#         except Exception as e:
+#             logger.error(f"Failed to parse result: {result_str}, error: {e}")
+#     return np.array(results)
 def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Namespace) -> Tuple[np.ndarray, List[Dict]]:
     """
     Evaluate multiple parameter points in parallel using joblib.
@@ -561,8 +615,14 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     Note: Parameter rounding is handled inside evaluate_single_point.
     """
     
-    #logger.info(f"Evaluating {param_df.shape[0]} suggestions in parallel...")
-    results = []
+    # logger.info(f"Evaluating {param_df.shape[0]} suggestions in parallel...")
+    
+    # --- 修正开始 ---
+    # 1. 创建两个列表分别存储 HEBO 结果和日志
+    hebo_results_list = []
+    log_dicts_list = []
+    # --- 修正结束 ---
+
     status_queue = multiprocessing.Queue()
         # Create child processes with different configurations
     processes = []
@@ -588,24 +648,58 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
         processes.append(p)
         p.start()
         print(f"\n\n======== Started task {i} ========")
+    
     success = monitor_processes(processes, status_queue)
                 
         # Cleanup queue
     # 修改 evaluate_multiple_points 中的队列处理
-    results = []
+    
+    # --- 修正开始 ---
     while not status_queue.empty():
-        item = status_queue.get()  # 一次读取完整元组
-        if len(item) != 3:
-            logger.warning(f"Invalid queue item format: {item}")
-            continue
-        task_id, status, result_str = item
-        # 解析结果字符串（假设 result_str 是可序列化的）
         try:
-            result = eval(result_str)  # 或使用 json 解析更安全
-            results.append(result)
+            item = status_queue.get(timeout=1.0)  # 一次读取完整元组 (增加超时)
+            
+            # 2. 检查 4 个条目
+            if len(item) != 3:
+                logger.warning(f"Invalid queue item format (expected 3, got {len(item)}): {item}")
+                continue
+                
+            # 3. 解包 3 个条目
+            task_id, status, hebo_results = item
+            
+            # 4. 分别存入两个列表
+            hebo_results_list.append(hebo_results)
+            
+            logger.info(f"Main process received result from Task {task_id} (Status: {status})")
+
         except Exception as e:
-            logger.error(f"Failed to parse result: {result_str}, error: {e}")
-    return np.array(results)
+            logger.error(f"Failed to process queue item: {e}")
+    
+    # 5. 返回两个值 (np数组 和 日志列表)
+    if not hebo_results_list:
+        logger.warning("No results collected from child processes.")
+        # 确保返回正确的类型 (一个空的 2D 数组 和 一个空列表)
+        return np.array([]).reshape(0, 6), [] # 6 = num_obj + num_constr
+
+    return np.array(hebo_results_list)
+    # --- 修正结束 ---
+
+    # --- 以下是需要被替换的旧代码 ---
+    # results = []
+    # while not status_queue.empty():
+    #     item = status_queue.get()  # 一次读取完整元组
+    #     if len(item) != 3:
+    #         logger.warning(f"Invalid queue item format: {item}")
+    #         continue
+    #     task_id, status, result_str = item
+    #     # 解析结果字符串（假设 result_str 是可序列化的）
+    #     try:
+    #         result = eval(result_str)  # 或使用 json 解析更安全
+    #         results.append(result)
+    #     except Exception as e:
+    #         logger.error(f"Failed to parse result: {result_str}, error: {e}")
+    # return np.array(results)
+    # --- 旧代码结束 ---
 
 def obj(param_df: pd.DataFrame, args: argparse.Namespace) -> Tuple[np.ndarray, List[Dict]]:
     """
@@ -619,9 +713,9 @@ def obj(param_df: pd.DataFrame, args: argparse.Namespace) -> Tuple[np.ndarray, L
     log_dicts = []
 
     # Evaluate in parallel
-    results_array, log_dicts = evaluate_multiple_points(param_df, args)
+    results_array = evaluate_multiple_points(param_df, args)
 
-    return results_array, log_dicts
+    return results_array
 
 def run_muti_bo(args: argparse.Namespace):
     """
@@ -681,7 +775,7 @@ def run_muti_bo(args: argparse.Namespace):
         init_x = design_space.sample(n_init)
         
         # (修改) 捕获 HEBO 结果和日志列表
-        init_y_hebo, init_logs = obj(init_x, args)
+        init_y_hebo = obj(init_x, args)
         
         # 5c. 将初始数据 "喂" 给优化器
         opt.observe(init_x, init_y_hebo)
