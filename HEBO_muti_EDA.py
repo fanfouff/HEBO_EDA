@@ -240,7 +240,7 @@ def build_design_space(initial_params_dict: dict) -> DesignSpace:
                 logger.warning(f"unknown parameter '{param}' (from {key}) will be skipped.")
 
     logger.info(f"succeeded build search space, a total of {len(params_list)} optimization variables.")
-    return DesignSpace().parse(params_list)
+    return DesignSpace().parse(params_list) # eg. [{'name': 'NM7_m', 'type': 'int', 'lb': 1, 'ub': 50}, ...]
 
 
 
@@ -421,7 +421,8 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
         except Exception:
             pass
         return hebo_penalties, log_data
-
+    # 使每一个task打开对应的SimulatePlatform实例
+    # copy_args = copy.deepcopy(args)+task_id 
     index = param_dataframe.index[0] # eg.
     params_dict = param_dataframe.iloc[0].to_dict()
     rounded_values = {}
@@ -448,7 +449,7 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
 
     try:
         ae.emyInitAether('-adv')
-        logger.info(f"Evaluating (Index {index}, PID {current_pid}) Params: {params_dict}")
+        logger.info(f"Evaluating (Index {index}, PID {current_pid})")
         local_output_filename = "output.log"
     # 6. (修改) SimulatePlatform 使用 args 的值
         sim_platform_local = SimulatePlatform(
@@ -522,22 +523,9 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
         c3 = 80.0 - dc_gain
         c4 = i_opa - 3.0
         hebo_results = [obj1, obj2, c1, c2, c3, c4]
-        status_queue.put((task_id, "ALIVE", f"result: {hebo_results}"))
+        status_queue.put((task_id, "ALIVE", hebo_results)) # 将结果放入队列 eg. (task_id, "ALIVE", "[-1.2e+09, 1500.0, -10.0, 5.0, -20.0, 0.5]")
  
 
-    except Exception as e:
-        logger.error(f"Error evaluating (Index {index}): {e}. Appending penalties.")
-        hebo_penalties = [1e10, 1e10, 1e6, 1e6, 1e6, 1e6]
-        
-        log_data = {
-            "index": index,
-            "UGB": 0.0, "total_area": 1e10, "Phase_Margin": 0.0, "Gain_Margin": 0.0, "Gain_db": 0.0, "I_OPA": 1e6,
-            "params": params_dict,
-            "hebo_results": hebo_penalties,
-            "error": str(e) # 记录错误信息
-        }
-        
-        return hebo_penalties, log_data # <<< 修改返回
     
     finally:
         # 8. 清理临时文件
@@ -618,20 +606,19 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     # logger.info(f"Evaluating {param_df.shape[0]} suggestions in parallel...")
     
     # --- 修正开始 ---
-    # 1. 创建两个列表分别存储 HEBO 结果和日志
+    # 1. 创建两个列表分别存储 HEBO 结果
     hebo_results_list = []
-    log_dicts_list = []
     # --- 修正结束 ---
 
     status_queue = multiprocessing.Queue()
         # Create child processes with different configurations
     processes = []
-    for i in range(origin_args.process):
+    for i in range(param_df.shape[0]):
         # copy args
         copy_args = copy.deepcopy(origin_args)
 
         # copy lib
-        # copy_args.ae_lib = copy_args.ae_lib + f"_task{i}"
+        copy_args.ae_lib = copy_args.ae_lib + f"_task{i}"
         # ae.aeCopyLib(origin_args.ae_lib, copy_args.ae_lib)
         # Only create a task if the corresponding row exists. If the requested
         # number of processes is greater than the number of suggestions,
@@ -657,9 +644,9 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     # --- 修正开始 ---
     while not status_queue.empty():
         try:
-            item = status_queue.get(timeout=1.0)  # 一次读取完整元组 (增加超时)
+            item = status_queue.get(timeout=1.0)  # 一次读取完整元组 (增加超时) eg. (task_id, "ALIVE", "[-1.2e+09, 1500.0, -10.0, 5.0, -20.0, 0.5]")
             
-            # 2. 检查 4 个条目
+            # 2. 检查 3 个条目
             if len(item) != 3:
                 logger.warning(f"Invalid queue item format (expected 3, got {len(item)}): {item}")
                 continue
@@ -675,13 +662,9 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
         except Exception as e:
             logger.error(f"Failed to process queue item: {e}")
     
-    # 5. 返回两个值 (np数组 和 日志列表)
-    if not hebo_results_list:
-        logger.warning("No results collected from child processes.")
-        # 确保返回正确的类型 (一个空的 2D 数组 和 一个空列表)
-        return np.array([]).reshape(0, 6), [] # 6 = num_obj + num_constr
-
+    # 5. 取回所有值返回np数组
     return np.array(hebo_results_list)
+    
     # --- 修正结束 ---
 
     # --- 以下是需要被替换的旧代码 ---
@@ -700,7 +683,14 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     #         logger.error(f"Failed to parse result: {result_str}, error: {e}")
     # return np.array(results)
     # --- 旧代码结束 ---
-
+def dict_to_panda(param_dicts: List[Dict]) -> pd.DataFrame:
+    """
+    Convert a list of parameter dictionaries to a pandas DataFrame.
+    Input: param_dicts - List of parameter dictionaries
+    Output: param_df - DataFrame with parameters as columns
+    """
+    param_df = pd.DataFrame(param_dicts) # eg. param:dicts: [{"NM7_m": 10, "NM7_l": 0.8, "NM7_fw": 2.5}, ...] 
+    return param_df # eg. columns: ["NM7_m", "NM7_l", "NM7_fw"], rows: samples
 def obj(param_df: pd.DataFrame, args: argparse.Namespace) -> Tuple[np.ndarray, List[Dict]]:
     """
     Objective function for HEBO optimization.
@@ -708,11 +698,9 @@ def obj(param_df: pd.DataFrame, args: argparse.Namespace) -> Tuple[np.ndarray, L
     Output: results_array - numpy array of shape (num_suggestions, num_objectives + num_constraints)
             log_dicts - list of log dictionaries for each evaluation
     """
-    num_suggestions = param_df.shape[0]
+    num_suggestions = param_df.shape[0] # Number of suggested points
     results_array = np.zeros((num_suggestions, 6)) # 2 objectives + 4 constraints
-    log_dicts = []
-
-    # Evaluate in parallel
+        # Evaluate in parallel
     results_array = evaluate_multiple_points(param_df, args)
 
     return results_array
@@ -732,11 +720,11 @@ def run_muti_bo(args: argparse.Namespace):
     10. 独立的仿真实例以避免冲突
     """
     result_index = get_next_run_number() 
-    all_result_y_path = os.path.join(OUTPUT_MUTI_DIR["temp"], f"results_{result_index}.csv")
-    all_result_x_path = os.path.join(OUTPUT_MUTI_DIR["temp"], f"params_{result_index}.csv")
+    all_result_y_path = os.path.join(OUTPUT_MUTI_DIR["result"], f"results_{result_index}.csv")
+    all_result_x_path = os.path.join(OUTPUT_MUTI_DIR["result"], f"params_{result_index}.csv")
     try:
         # 1. 提取初始参数以构建空间
-        initial_params_num = extract_parameters()
+        initial_params_num = extract_parameters() # eg. {'NM7': {'m': 10, 'l': 0.8, 'fw': 2.5}, ...}
         if not initial_params_num:
             logger.error("Failed to extract initial parameters.")
             return
@@ -771,18 +759,24 @@ def run_muti_bo(args: argparse.Namespace):
         n_init = 1  
         logger.info(f"--- Starting Initial Design (Random Sampling) ---")
         logger.info(f"Sampling {n_init} initial points...")
-        
-        init_x = design_space.sample(n_init)
+        flat_params_dict = {}
+        for inst, params in initial_params_num.items():
+            for param, value in params.items():
+                key = f"{inst}_{param}"
+                flat_params_dict[key] = value
+        initial_params_num = [flat_params_dict]  # eg. [{"NM7_m": 10, "NM7_l": 0.8, "NM7_fw": 2.5}, ...]
+        init_x = dict_to_panda(initial_params_num) 
         
         # (修改) 捕获 HEBO 结果和日志列表
         init_y_hebo = obj(init_x, args)
         
         # 5c. 将初始数据 "喂" 给优化器
         opt.observe(init_x, init_y_hebo)
+        logger.info(f"Initial design completed with {n_init} points.")
 
         # (新增) 在主进程中写入日志
-        for log_data in init_logs:
-            write_log_to_csv(log_data, all_result_x_path, all_result_y_path)
+        # for log_data in init_logs:
+        #     write_log_to_csv(log_data, all_result_x_path, all_result_y_path)
         # -----------------------------------------------------------------
 
         # 6. 定义优化循环参数
@@ -800,19 +794,41 @@ def run_muti_bo(args: argparse.Namespace):
 
             rec_df = opt.suggest(n_suggestions=suggestions_per_iter)
             
-            # (修改) 捕获 HEBO 结果和日志列表
-            eval_results_hebo, eval_logs = obj(rec_df, args)
-            
+            # (修改) 捕获 HEBO 结果
+            eval_results_hebo = obj(rec_df, args) # eg. shape (suggestions_per_iter, 6)
+            # 将结果写入all_result_y_path 和 all_result_x_path
+            eval_logs = []
+            for idx in range(rec_df.shape[0]):
+                param_series = rec_df.iloc[idx]
+                hebo_result = eval_results_hebo[idx]
+                ugb = -hebo_result[0]
+                area = hebo_result[1]
+                pm_margin = hebo_result[2]
+                gm_margin = hebo_result[3]
+                dcgain_margin = hebo_result[4]
+                iopa_margin = hebo_result[5]
+
+                log_data = {
+                    "index": -1,  # Index can be set if needed
+                    "UGB": ugb,
+                    "total_area": area,
+                    "Phase_Margin": 50.0 - pm_margin,
+                    "Gain_Margin": gm_margin - 10.0,
+                    "Gain_db": 80.0 - dcgain_margin,
+                    "I_OPA": 3.0 + iopa_margin,
+                    "params": param_series.to_dict(),
+                    "hebo_results": hebo_result.tolist()
+                }
+                eval_logs.append(log_data)
+                write_log_to_csv(log_data, all_result_x_path, all_result_y_path)
             # 7c. 将结果“喂”回给优化器
             opt.observe(rec_df, eval_results_hebo)
             
-            # (新增) 在主进程中写入日志
-            for log_data in eval_logs:
-                write_log_to_csv(log_data, all_result_x_path, all_result_y_path)
-                
+            
             # (可选) 打印当前最佳结果
             if opt.y is not None and len(opt.y) > 0:
                 y_data = opt.y
+
                 feasible_mask = (y_data[:, num_obj:] <= 0).all(axis=1)
                 
                 if feasible_mask.any():
@@ -882,7 +898,6 @@ def main():
         print(f"  Output Path: {args.output_path}")
         print(f"  Output File: {args.output_file}")
         print(f"  Parameter File: {args.param_file}")
-        print(f"  Iterations: {args.iterations}\n")
     if args.copy == True:
         copy_multi_process_libs(args) # 复制多进程库
     run_muti_bo(args)
@@ -896,19 +911,19 @@ if __name__ == "__main__":
     
     # (新增) 调用你之前遗漏的库复制函数
     # 这对于多进程访问设计库可能是必需的
-    try:
-        args_for_copy = parse_arguments()
-        if hasattr(args_for_copy, 'copy') and args_for_copy.copy: # --copy 参数,hasattr 检查属性是否存在
-             from utils import copy_multi_process_libs 
-             copy_multi_process_libs(args_for_copy)
-             logger.info("Library copy complete.")
+    # try:
+    #     args_for_copy = parse_arguments()
+    #     if hasattr(args_for_copy, 'copy') and args_for_copy.copy: # --copy 参数,hasattr 检查属性是否存在
+    #          from utils import copy_multi_process_libs 
+    #          copy_multi_process_libs(args_for_copy)
+    #          logger.info("Library copy complete.")
         
         # 运行主优化
-        main()
+    main()
         
-    except ImportError:
-         logger.warning("Could not import or run 'copy_multi_process_libs'. Proceeding with optimization...")
-         sys.exit(1) # <-- 退出
-    except Exception as e:
-         logger.error(f"An error occurred in __main__: {e}")
-         sys.exit(1) # <-- 退出
+    # except ImportError:
+    #      logger.warning("Could not import or run 'copy_multi_process_libs'. Proceeding with optimization...")
+    #      sys.exit(1) # <-- 退出
+    # except Exception as e:
+    #      logger.error(f"An error occurred in __main__: {e}")
+    #      sys.exit(1) # <-- 退出
