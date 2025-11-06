@@ -35,7 +35,7 @@ logger = logging.getLogger()
 # result_index = get_next_run_number() # 获取当前运行的唯一序号
 # all_result_y = os.path.join(OUTPUT_DIR["temp"], f"results_{result_index}.csv")
 # all_result_x = os.path.join(OUTPUT_DIR["temp"], f"params_{result_index}.csv")
-
+index_csv = 0
 
 def parse_arguments():
     """Parse command-line arguments for the optimization tool"""
@@ -49,8 +49,11 @@ def parse_arguments():
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
     parser.add_argument('--param_file', help='Parameter file path',default= f"{os.path.join(OUTPUT_MUTI_DIR['base'])}")
+    parser.add_argument('--init_num',help='warm up num(never include init solve)',default=80)
+    parser.add_argument('--iterations', type=int, default=20, help='Number of optimization iterations')
 
     parser.add_argument('--output_path', help='Output directory path',default = f"./case1_results")
+    parser.add_argument('--best_param_file', help='File to save the best parameters found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], 'best_results.csv')}")
     # parser.add_argument('--output_file', required=True, help='Output file name',default = "output.log")
 
     # Optional parameters
@@ -63,18 +66,6 @@ def parse_arguments():
                         help='Only copy lib')
     
     return parser.parse_args()
-def copy_multi_process_libs(args): # eg.args是parse_arguments()的返回值
-
-    for i in range(ae_parallel):
-
-        # copy lib
-        lib_name = args.ae_lib + f"_task{i}"
-        ret = ae.aeCopyLib(args.ae_lib, lib_name)
-        if (ret == True):
-            print(f"==== Copy {args.ae_lib} to {lib_name} success!!!")
-        else:
-            print(f"==== Copy {args.ae_lib} to {lib_name} failed!!!")
-
 
 def write_log_to_csv(log_data:Dict,x_path:str,y_path:str):
     """
@@ -82,7 +73,6 @@ def write_log_to_csv(log_data:Dict,x_path:str,y_path:str):
     这是进程安全的,因为从主进程调用
     """
     try:
-        index = log_data['index']
         params = log_data['params'] # eg. {'NM7_l': 0.805, 'NM7_fw': 11.0, ...}
         result_scores_for_file = [
             log_data['UGB'],
@@ -109,6 +99,7 @@ def write_log_to_csv(log_data:Dict,x_path:str,y_path:str):
             writer.writerow([]) # 空行分隔
             if log_data['error']:
                 writer.writerow([f"Error: {log_data['error_msg']}"])
+        index_csv += 1
 
     except Exception as e:
         logger.error(f"Error writing log to CSV for Index {log_data.get('index', -1)}: {e}")
@@ -510,8 +501,16 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
         # --- (删除) CSV 写入代码 (已移至 write_log_to_csv) ---
 
         if not all(np.isfinite([ugb, pm, gm, dc_gain, i_opa])):
-            logger.warning(f"Non-finite score(s) detected (Index {index}).")
-            raise ValueError("Non-finite simulation score")
+            logger.warning(f"Non-finite score(s) detected (Index {index}). Overriding with penalties.")
+            # raise ValueError("Non-finite simulation score") # <<< 1. 注释或删除这一行
+            
+            # <<< 2. 新增：设置极差的惩罚值
+            ugb = -1e10     # (使得 -ugb 目标值变得极大)
+            area = 1e10     # (使得 area 目标值变得极大)
+            pm = -1e6       # (使得 50.0 - pm 约束值变得极大)
+            gm = 1e6        # (使得 gm + 10.0 约束值变得极大)
+            dc_gain = -1e6  # (使得 80.0 - dc_gain 约束值变得极大)
+            i_opa = 1e6     # (使得 i_opa - 3.0 约束值变得极大)
 
         # --- (删除) CSV 写入代码 (已移至 write_log_to_csv) ---
         
@@ -540,60 +539,7 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
                 shutil.rmtree(local_output_path) 
             except OSError as e:
                 logger.warning(f"Could not remove temp simulation directory {local_output_path}: {e}")
-# def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Namespace) -> Tuple[np.ndarray, List[Dict]]:
-#     """
-#     Evaluate multiple parameter points in parallel using joblib.
-#     Input: param_df - DataFrame of HEBO suggested parameters
-#     Output: results_array - numpy array of shape (num_suggestions, num_objectives + num_constraints)
-#             log_dicts - list of log dictionaries for each evaluation
-#     Note: Parameter rounding is handled inside evaluate_single_point.
-#     """
-    
-#     #logger.info(f"Evaluating {param_df.shape[0]} suggestions in parallel...")
-#     results = []
-#     status_queue = multiprocessing.Queue()
-#         # Create child processes with different configurations
-#     processes = []
-#     for i in range(origin_args.process):
-#         # copy args
-#         copy_args = copy.deepcopy(origin_args)
 
-#         # copy lib
-#         # copy_args.ae_lib = copy_args.ae_lib + f"_task{i}"
-#         # ae.aeCopyLib(origin_args.ae_lib, copy_args.ae_lib)
-#         # Only create a task if the corresponding row exists. If the requested
-#         # number of processes is greater than the number of suggestions,
-#         # param_df.iloc[i:i+1] will be empty — avoid starting a process in that case.
-#         if i >= param_df.shape[0]:
-#             logger.debug(f"Skipping worker {i}: no corresponding suggestion row (param_df has {param_df.shape[0]} rows)")
-#             continue
-#         param = param_df.iloc[i:i+1].copy()
-#         p = multiprocessing.Process(
-#             target=evaluate_single_point,
-#             args=(i, param, copy_args, status_queue),
-#             name=f"Worker-{i}"
-#         )
-#         processes.append(p)
-#         p.start()
-#         print(f"\n\n======== Started task {i} ========")
-#     success = monitor_processes(processes, status_queue)
-                
-#         # Cleanup queue
-#     # 修改 evaluate_multiple_points 中的队列处理
-#     results = []
-#     while not status_queue.empty():
-#         item = status_queue.get()  # 一次读取完整元组
-#         if len(item) != 3:
-#             logger.warning(f"Invalid queue item format: {item}")
-#             continue
-#         task_id, status, result_str = item
-#         # 解析结果字符串（假设 result_str 是可序列化的）
-#         try:
-#             result = eval(result_str)  # 或使用 json 解析更安全
-#             results.append(result)
-#         except Exception as e:
-#             logger.error(f"Failed to parse result: {result_str}, error: {e}")
-#     return np.array(results)
 def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Namespace) -> Tuple[np.ndarray, List[Dict]]:
     """
     Evaluate multiple parameter points in parallel using joblib.
@@ -720,8 +666,8 @@ def run_muti_bo(args: argparse.Namespace):
     10. 独立的仿真实例以避免冲突
     """
     result_index = get_next_run_number() 
-    all_result_y_path = os.path.join(OUTPUT_MUTI_DIR["result"], f"results_{result_index}.csv")
-    all_result_x_path = os.path.join(OUTPUT_MUTI_DIR["result"], f"params_{result_index}.csv")
+    all_result_y_path = os.path.join(OUTPUT_MUTI_DIR["results"], f"results_{result_index}.csv")
+    all_result_x_path = os.path.join(OUTPUT_MUTI_DIR["results"], f"params_{result_index}.csv")
     try:
         # 1. 提取初始参数以构建空间
         initial_params_num = extract_parameters() # eg. {'NM7': {'m': 10, 'l': 0.8, 'fw': 2.5}, ...}
@@ -756,7 +702,9 @@ def run_muti_bo(args: argparse.Namespace):
         )
 
         # 5. 初始设计 (Warm-up) 阶段
-        n_init = 1  
+        n_init = args.init_num  # 初始采样点数
+        # -----------------------------------------------------------------
+         # 5a. 生成初始采样点 (随机采样)
         logger.info(f"--- Starting Initial Design (Random Sampling) ---")
         logger.info(f"Sampling {n_init} initial points...")
         flat_params_dict = {}
@@ -767,9 +715,23 @@ def run_muti_bo(args: argparse.Namespace):
         initial_params_num = [flat_params_dict]  # eg. [{"NM7_m": 10, "NM7_l": 0.8, "NM7_fw": 2.5}, ...]
         init_x = dict_to_panda(initial_params_num) 
         
-        # (修改) 捕获 HEBO 结果和日志列表
         init_y_hebo = obj(init_x, args)
-        
+        # 5b. 评估初始采样点
+        init_x_warm = opt.suggest(n_suggestions=n_init)
+        # 分批处理初始点
+        NUM_AVATIVA_TASKS = 9
+        init_x_warm_batches = np.array_split(init_x_warm, NUM_AVATIVA_TASKS) # EG. [DataFrame1, DataFrame2, ...]
+        init_y_warm_list = []
+        for batch in init_x_warm_batches:
+            batch_results = obj(batch, args)
+            init_y_warm_list.append(batch_results)
+        init_y_warm = np.vstack(init_y_warm_list) # EG. shape (n_init, 6)
+        # 过滤inf点
+        valid_indices = np.all(np.isfinite(init_y_warm), axis=1)
+        init_x_warm = init_x_warm[valid_indices] 
+        init_y_warm = init_y_warm[valid_indices]
+  
+
         # 5c. 将初始数据 "喂" 给优化器
         opt.observe(init_x, init_y_hebo)
         logger.info(f"Initial design completed with {n_init} points.")
@@ -780,7 +742,7 @@ def run_muti_bo(args: argparse.Namespace):
         # -----------------------------------------------------------------
 
         # 6. 定义优化循环参数
-        num_iterations = 20       
+        num_iterations = args.iter  # BO 迭代次数      
         suggestions_per_iter = args.process  # 每次迭代建议的点数与并行进程数相同
         
         logger.info(f"Iterations: {num_iterations}, Suggestions per iteration: {suggestions_per_iter}")
@@ -821,65 +783,77 @@ def run_muti_bo(args: argparse.Namespace):
                 }
                 eval_logs.append(log_data)
                 write_log_to_csv(log_data, all_result_x_path, all_result_y_path)
+            # 过滤掉包含inf的点
+            finite_mask = np.all(np.isfinite(eval_results_hebo), axis=1)
+            rec_df = rec_df[finite_mask]
+            eval_results_hebo = eval_results_hebo[finite_mask]
             # 7c. 将结果“喂”回给优化器
             opt.observe(rec_df, eval_results_hebo)
             
-            
-            # (可选) 打印当前最佳结果
-            if opt.y is not None and len(opt.y) > 0:
-                y_data = opt.y
-
-                feasible_mask = (y_data[:, num_obj:] <= 0).all(axis=1)
-                
-                if feasible_mask.any():
-                    feasible_points = y_data[feasible_mask][:, :num_obj]
-                    dom_matrix = Dominator().calc_domination_matrix(feasible_points, None)
-                    is_optimal = (dom_matrix >= 0).all(axis = 1)
-                    pareto_front = feasible_points[is_optimal]
-                    
-                    min_obj1 = pareto_front[:, 0].min() # 最佳 -UGB
-                    min_obj2 = pareto_front[:, 1].min() # 最佳 Area
-                    logger.info(f"Iteration {i+1} Best Feasible: UGB = {-min_obj1:.2e}, Area = {min_obj2:.2f}")
-                else:
-                    logger.info(f"Iteration {i+1}: No feasible points found yet.")
+            # 每4轮打印一次当前最佳结果
+            if (i + 1) % 4 == 0:
+                if opt.y is not None and len(opt.y) > 0:
+                    y_data = opt.y
+                    constraint_check = y_data[:, [2,3,5]] 
+                    feasible_mask = (constraint_check <= 0).all(axis=1)
+                    if feasible_mask.any():
+                        feasible_points = y_data[feasible_mask][:, :num_obj]
+                        dom_matrix = Dominator().calc_domination_matrix(feasible_points, None)
+                        is_optimal = (dom_matrix >= 0).all(axis = 1)
+                        pareto_front = feasible_points[is_optimal]
+                        
+                        min_obj1 = pareto_front[:, 0].min() # 最佳 -UGB
+                        min_obj2 = pareto_front[:, 1].min() # 最佳 Area
+                        logger.info(f"Iteration {i+1} Best Feasible: UGB = {-min_obj1:.2e}, Area = {min_obj2:.2f}")
+                        # 打印时间
+                        logger.info(f"Iteration {i+1} Time Elapsed: {time.time() - start_time:.2f} seconds")
+                        # 将结果写入args.best_param_file
+                        if args.best_param_file:
+                            best_index = np.where((y_data[:,0] == min_obj1) & (y_data[:,1] == min_obj2))[0][0]
+                            best_params_series = opt.X.iloc[best_index]
+                            best_params_dict = parse_hebo_params(best_params_series.to_frame().T)
+                            write_param_file(best_params_dict, args.best_param_file)
+                            logger.info(f"Saved best parameters to {args.best_param_file}")
+                    else:
+                        logger.info(f"Iteration {i+1}: No feasible points found yet.")
 
         end_time = time.time()
         logger.info(f"--- Optimization Finished ---")
         print(f"Total optimization time (BO loop only): {end_time - start_time:.2f} seconds")
 
-        # 8. 提取并保存最终的帕累托前沿
-        if opt.y is not None and len(opt.y) > 0:
-            y_data = opt.y
-            x_data = opt.X 
-            
-            feasible_mask = (y_data[:, num_obj:] <= 0).all(axis=1)
-            
-            if feasible_mask.any():
-                feasible_x_df = x_data[feasible_mask]
-                feasible_y = y_data[feasible_mask]
+        # # 8. 提取并保存最终的帕累托前沿
+        # if opt.y is not None and len(opt.y) > 0:
+        #     y_data = opt.y # eg. shape (num_total_points, 6),value: [-UGB, Area, c1, c2, c3, c4]
+        #     x_data = opt.X 
+        #     constraint_check = y_data[:, [2,3,5]] 
+        #     feasible_mask = (constraint_check <= 0).all(axis=1)
+        #     # print(y_data[:, num_obj:] eg. [[-10.  5.  -20.   0.5], [ 0.  0.  0.   0.] ...]
+        #     if feasible_mask.any():
+        #         feasible_x_df = x_data[feasible_mask]
+        #         feasible_y = y_data[feasible_mask]
 
-                dom_matrix = Dominator().calc_domination_matrix(feasible_y[:, :num_obj], None)
-                is_optimal = (dom_matrix >= 0).all(axis = 1)
+        #         dom_matrix = Dominator().calc_domination_matrix(feasible_y[:, :num_obj], None)
+        #         is_optimal = (dom_matrix >= 0).all(axis = 1)
                 
-                final_pareto_x_df = feasible_x_df.iloc[is_optimal]
-                final_pareto_y = feasible_y[is_optimal]
+        #         final_pareto_x_df = feasible_x_df.iloc[is_optimal]
+        #         final_pareto_y = feasible_y[is_optimal]
 
-                logger.info(f"Found {len(final_pareto_y)} total feasible Pareto optimal points.")
+        #         logger.info(f"Found {len(final_pareto_y)} total feasible Pareto optimal points.")
                 
-                results_df = final_pareto_x_df.copy()
-                results_df['obj_neg_UGB'] = final_pareto_y[:, 0]
-                results_df['obj_Area'] = final_pareto_y[:, 1]
-                results_df['const_PM_margin'] = final_pareto_y[:, 2] 
-                results_df['const_GM_margin'] = final_pareto_y[:, 3] 
-                results_df['const_DCGain_margin'] = final_pareto_y[:, 4]
-                results_df['const_IOPA_margin'] = final_pareto_y[:, 5]
+        #         results_df = final_pareto_x_df.copy()
+        #         results_df['obj_neg_UGB'] = final_pareto_y[:, 0]
+        #         results_df['obj_Area'] = final_pareto_y[:, 1]
+        #         results_df['const_PM_margin'] = final_pareto_y[:, 2] 
+        #         results_df['const_GM_margin'] = final_pareto_y[:, 3] 
+        #         results_df['const_DCGain_margin'] = final_pareto_y[:, 4]
+        #         results_df['const_IOPA_margin'] = final_pareto_y[:, 5]
 
-                results_filename = os.path.join(OUTPUT_MUTI_DIR["results"], "hebo_pareto_results.csv")
-                results_df.to_csv(results_filename, index=False)
-                logger.info(f"Saved final Pareto results to {results_filename}")
+        #         results_filename = os.path.join(OUTPUT_MUTI_DIR["results"], "hebo_pareto_results.csv")
+        #         results_df.to_csv(results_filename, index=False)
+        #         logger.info(f"Saved final Pareto results to {results_filename}")
 
-            else:
-                logger.warning("Optimization finished, but no feasible solutions were found.")
+        #     else:
+        #         logger.warning("Optimization finished, but no feasible solutions were found.")
     except Exception as e:
         logger.error(f"Error during main optimization phase: {e}")
         return
@@ -898,8 +872,8 @@ def main():
         print(f"  Output Path: {args.output_path}")
         print(f"  Output File: {args.output_file}")
         print(f"  Parameter File: {args.param_file}")
-    if args.copy == True:
-        copy_multi_process_libs(args) # 复制多进程库
+    # if args.copy == True:
+    #     copy_multi_process_libs(args) # 复制多进程库
     run_muti_bo(args)
 
     
@@ -908,22 +882,6 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO, 
                         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
                         handlers=[logging.StreamHandler(sys.stdout)])
-    
-    # (新增) 调用你之前遗漏的库复制函数
-    # 这对于多进程访问设计库可能是必需的
-    # try:
-    #     args_for_copy = parse_arguments()
-    #     if hasattr(args_for_copy, 'copy') and args_for_copy.copy: # --copy 参数,hasattr 检查属性是否存在
-    #          from utils import copy_multi_process_libs 
-    #          copy_multi_process_libs(args_for_copy)
-    #          logger.info("Library copy complete.")
-        
-        # 运行主优化
+    # 运行主优化
     main()
         
-    # except ImportError:
-    #      logger.warning("Could not import or run 'copy_multi_process_libs'. Proceeding with optimization...")
-    #      sys.exit(1) # <-- 退出
-    # except Exception as e:
-    #      logger.error(f"An error occurred in __main__: {e}")
-    #      sys.exit(1) # <-- 退出
