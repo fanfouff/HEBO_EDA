@@ -8,6 +8,6 @@ MDE_CELL="OPA_loopgain"
 MDE_VIEW="spe_state1_Corner"
 PROCESS=2
 # execute copy
-pythone HEBO_muti_EDA.py --copy --ae_lib ${AE_LIB} --ae_cell ${AE_CELL} --ae_view ${AE_VIEW} --mde_cell ${MDE_CELL} --mde_view ${MDE_VIEW}
+# pythone HEBO_muti_EDA.py --copy --ae_lib ${AE_LIB} --ae_cell ${AE_CELL} --ae_view ${AE_VIEW} --mde_cell ${MDE_CELL} --mde_view ${MDE_VIEW}
 # execute optimi
 pythone HEBO_muti_EDA.py --ae_lib ${AE_LIB} --ae_cell ${AE_CELL} --ae_view ${AE_VIEW} --mde_cell ${MDE_CELL} --mde_view ${MDE_VIEW} --process ${PROCESS}

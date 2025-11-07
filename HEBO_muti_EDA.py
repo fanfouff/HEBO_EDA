@@ -15,7 +15,6 @@ from typing import Dict, List, Tuple
 import torch
 import shutil  # <-- 1. 新增：用于清理临时仿真目录
 import argparse # <-- 2. 新增：用于类型提示
-from config import OUTPUT_MUTI_DIR
 import threading # 用于在文件名中添加线程/进程ID
 from joblib import Parallel, delayed # <<< 导入并行库
 from utils import monitor_processes
@@ -28,14 +27,236 @@ sys.path.append(hebo_root)
 from hebo.design_space import DesignSpace
 from hebo.optimizers.bo import BO
 from hebo.optimizers.general import GeneralBO
-from optimization import SimulatePlatform
-from optimization import read_parameters
-from counter import get_next_run_number
+from utils import SimulatePlatform
+from utils import read_parameters
 logger = logging.getLogger()
 # result_index = get_next_run_number() # 获取当前运行的唯一序号
 # all_result_y = os.path.join(OUTPUT_DIR["temp"], f"results_{result_index}.csv")
 # all_result_x = os.path.join(OUTPUT_DIR["temp"], f"params_{result_index}.csv")
 index_csv = 0
+ # 基础目录
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+# 临时参数文件目录
+# 输出目录结构
+
+OUTPUT_MUTI_DIR = {
+    "graph": os.path.join(BASE_DIR, "output/graphs"),
+    "reduce": os.path.join(BASE_DIR, "output/reduced"),
+    "results": os.path.join(BASE_DIR, "output/results_muti"),
+    "temp": os.path.join(BASE_DIR, "output/temp_muti"),
+    "base": os.path.join(BASE_DIR, "case1_extractcdfVal_0.txt") # eg. ./case1_extractcdfVal_0.txt
+}
+def get_next_run_number():
+    # 计数器文件路径
+    COUNTER_FILE = os.path.join(OUTPUT_MUTI_DIR["temp"], "run_counter.txt")
+    # 临时参数文件保存目录
+    TEMP_PARAM_FILE_TEMPLATE = OUTPUT_MUTI_DIR["temp"]
+    def get_next_run_number():
+        """获取下一次运行的序号（从1开始），并更新计数器文件"""
+        # 确保保存结果的目录存在
+        os.makedirs(TEMP_PARAM_FILE_TEMPLATE, exist_ok=True)
+        
+        # 读取当前计数器（如果文件不存在，从0开始）
+        if os.path.exists(COUNTER_FILE):
+            with open(COUNTER_FILE, "r") as f:
+                try:
+                    current = int(f.read().strip())
+                except ValueError:
+                    current = 0  # 文件内容异常时重置
+        else:
+            current = 0
+        
+        # 下一次序号 = 当前 + 1
+        next_num = current + 1
+        
+        # 更新计数器文件
+        with open(COUNTER_FILE, "w") as f:
+            f.write(str(next_num))
+        
+        return next_num
+def get_graph(args:argparse.Namespace):
+    targets = []  # save instance identifiers
+    with open(os.path.join(args.param_file), "r") as f:
+        for line in f:
+            # Read each line and extract the part after the comma
+            part = line.strip().split(",")[1].strip('"')
+            # Read "NM" prefix and extract "NM10"
+            inst_identifier = part.split("_")[0]  # 修复缩进：与上一行保持同一层级（循环内）
+            targets.append(inst_identifier)
+        # 注意：以下两行原代码可能缩进错误，需放在循环外（去重应在所有行读取完后执行）
+        unique_inst_names = list(set(targets))  # 修复缩进：在for循环外（处理所有行后去重）
+
+    with open(os.path.join(OUTPUT_MUTI_DIR["graph"], "instances.txt"), "w") as out_f:
+        for item in unique_inst_names:
+            out_f.write(f"{item}\n")
+    # Open design (ensure library, cell, and view are correct)
+    cv = ae.dbOpenCV(lib=args.ae_lib, cell=args.ae_cell, view=args.ae_view)
+
+    # Write topology information to file
+    with open(os.path.join(OUTPUT_MUTI_DIR["graph"], "graph_eda.txt"), "w") as graph_f:
+        for inst_name in unique_inst_names:
+            # Find instance
+            inst = ae.dbFindInst(cv, inst_name)
+            graph_f.write(f"Instance: {inst_name}\n")
+            if inst:
+                for p in inst.instTerms:
+                    if p.name == "G":
+                        graph_f.write(f"{inst_name} Gate connect,{p.net.name}\n")
+                    elif p.name == "D":
+                        graph_f.write(f"{inst_name} Drain connect,{p.net.name}\n")
+                    elif p.name == "S":
+                        graph_f.write(f"{inst_name} Source connect,{p.net.name}\n")
+                    else:
+                        graph_f.write(f"{inst_name} Body connect,{p.net.name}\n")
+                        # Get topology information (this is a simple example, actual implementation may vary)
+    print("topogy info have loaded to graph_eda.txt")
+def parse_graph_file(file_path):
+    """
+    解析graph_eda.txt文件，提取器件的连接信息
+    返回格式：{器件名: {'Gate': 连接节点, 'Source': 连接节点, 'Drain': 连接节点, 'Body': 连接节点}}
+    """
+    device_connections = {}
+    current_device = None
+    
+    with open(file_path, 'r', encoding='utf-8') as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+
+            # recognize instance
+            if line.startswith('Instance:'):
+                current_device = line.split(':')[1].strip()
+                device_connections[current_device] = {}
+            # recognize connection information line
+            elif current_device is not None:
+                parts = line.split(',')
+                if len(parts) < 2:
+                    continue
+                # get connection type and node (handle different formats of connection description)
+                conn_info = parts[0].strip()
+                node = parts[1].strip()
+                
+                if 'Gate connect' in conn_info:
+                    device_connections[current_device]['Gate'] = node
+                elif 'Source connect' in conn_info:
+                    device_connections[current_device]['Source'] = node
+                elif 'Drain connect' in conn_info:
+                    device_connections[current_device]['Drain'] = node
+                elif 'Body connect' in conn_info:
+                    device_connections[current_device]['Body'] = node
+    
+    return device_connections
+
+def identify_current_mirrors(device_connections):
+    """
+    recognize simple current mirror structures based on device connection information.
+    conditions for simple current mirror recognition:
+    1. Two identical transistors (either both PMOS or both NMOS)
+    2. Gate connected to the same node
+    3. Source connected to the same node
+    4. Body connected to the same node (in accordance with MOSFET body connection rules)
+    """
+    current_mirrors = []
+    current_mirrors_XX = []
+    devices = list(device_connections.keys())
+    device_count = len(devices)
+
+    # loop through all device pairs to avoid duplicate detection
+    for i in range(device_count):
+        dev1 = devices[i]
+        conn1 = device_connections[dev1]
+
+        # skip devices with incomplete connection information
+        required_pins = {'Gate', 'Source', 'Body', 'Drain'}
+        if not required_pins.issubset(conn1.keys()):
+            continue
+
+        # determine the type of device 1 (PMOS starts with PM, NMOS starts with NM)
+        if not (dev1.startswith('PM') or dev1.startswith('NM')):
+            continue
+        dev1_type = 'PMOS' if dev1.startswith('PM') else 'NMOS'
+        
+        for j in range(i + 1, device_count):
+            dev2 = devices[j]
+            conn2 = device_connections[dev2]
+
+            # skip devices with incomplete connection information
+            if not required_pins.issubset(conn2.keys()):
+                continue
+
+            # check if device types are the same
+            if not (dev2.startswith('PM') or dev2.startswith('NM')):
+                continue
+            dev2_type = 'PMOS' if dev2.startswith('PM') else 'NMOS'
+            if dev1_type != dev2_type:
+                continue
+
+            # check if key pin connections are the same
+            gate_match = conn1['Gate'] == conn2['Gate']
+            source_match = conn1['Source'] == conn2['Source']
+            body_match = conn1['Body'] == conn2['Body']
+
+            # satisfy the conditions for simple current mirror recognition
+            if gate_match and source_match and body_match:
+                # distinguish between reference tube and mirror tube (usually the one with Drain connected to a fixed potential is the reference tube, and the one connected to the load is the mirror tube)
+                # here is a simple judgment: PMOS source is connected to high potential (such as VDDA), NMOS source is connected to low potential (such as SUB/GND)
+                ref_tube = None
+                mirror_tube = None
+                
+                if dev1_type == 'PMOS':
+                    # PMOS reference tube Drain maybe connected to reference current or fixed node
+                    ref_tube = dev1 if conn1['Drain'].lower() in ['vdda', 'net1', 'net2'] else dev2
+                    mirror_tube = dev2 if ref_tube == dev1 else dev1
+                else:  # NMOS
+                    ref_tube = dev1 if conn1['Drain'].lower() in ['sub', 'gnd', 'net19'] else dev2
+                    mirror_tube = dev2 if ref_tube == dev1 else dev1
+                current_mirrors.append((dev1, dev2))
+                current_mirrors_XX.append({
+                    'current_mirror_pair': (dev1, dev2),
+                    'transistor_type': dev1_type,
+                    'reference_tube': ref_tube,
+                    'mirror_tube': mirror_tube,
+                    'common_connections': {
+                        'Gate': conn1['Gate'],
+                        'Source': conn1['Source'],
+                        'Body': conn1['Body']
+                    }
+                })
+
+    return current_mirrors_XX,current_mirrors
+def param_reduce(args):
+    # 1. parse the graph_eda.txt file
+    graph_file = os.path.join(OUTPUT_MUTI_DIR["graph"], "graph_eda.txt")
+    try:
+        device_connections = parse_graph_file(graph_file)
+        print(f"Successfully parsed connection information for {len(device_connections)} devices\n")
+    except FileNotFoundError:
+        print(f"Error: File {graph_file} not found")
+        return
+    except Exception as e:
+        print(f"Error parsing file: {str(e)}")
+        return
+
+    # 2. identify current mirror structures
+    current_mirrors_XX, current_mirrors = identify_current_mirrors(device_connections)
+    if not current_mirrors_XX:
+        print("No simple current mirror structures identified")
+        return
+   # 3. output the reduced parameter list
+    print("\nReduced parameter list for current mirror structures:")
+    with open(os.path.join(OUTPUT_MUTI_DIR["graph"], "instances.txt"), "r") as f:
+        all_instances = [line.strip() for line in f.readlines()]
+    with open(os.path.join(OUTPUT_MUTI_DIR["reduce"], "reduced_instances.txt"), "w") as out_f:
+        for item in all_instances:
+            out_f.write(f"{item}\n")
+    print("all_instances:", all_instances)
+    print("Reduced instance list written to reduced_instances.txt")
+    print("reduce from total",len(all_instances),"to",len(all_instances)-len(current_mirrors))
+    with open(os.path.join(OUTPUT_MUTI_DIR["reduce"], "mirror_pairs.txt"), "w") as f:
+        for cm in current_mirrors:
+            f.write(f"{cm[0]},{cm[1]}\n")
+    print("Current mirror pairs written to mirror_pairs.txt")
 
 def parse_arguments():
     """Parse command-line arguments for the optimization tool"""
@@ -49,11 +270,13 @@ def parse_arguments():
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
     parser.add_argument('--param_file', help='Parameter file path',default= f"{os.path.join(OUTPUT_MUTI_DIR['base'])}")
-    parser.add_argument('--init_num',help='warm up num(never include init solve)',default=80)
-    parser.add_argument('--iterations', type=int, default=20, help='Number of optimization iterations')
+    parser.add_argument('--init_num',help='warm up num(never include init solve)',default=11)
+    parser.add_argument('--iter', type=int, help='Number of optimization iterations',default=3,)
+    parser.add_argument('--init', help='Whether to initialize the optimization process',default=False, action='store_true')
 
     parser.add_argument('--output_path', help='Output directory path',default = f"./case1_results")
-    parser.add_argument('--best_param_file', help='File to save the best parameters found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], 'best_results.csv')}")
+    parser.add_argument('--best_param_file', help='File to save the best parameters found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], '2025_EDA_case1_best_params.txt')}")
+    parser.add_argument('--best_result_file', help='File to save the best results found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], '2025_EDA_case1_best_results.txt')}")
     # parser.add_argument('--output_file', required=True, help='Output file name',default = "output.log")
 
     # Optional parameters
@@ -629,6 +852,14 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     #         logger.error(f"Failed to parse result: {result_str}, error: {e}")
     # return np.array(results)
     # --- 旧代码结束 ---
+def filter_abnormal_values(x_df: pd.DataFrame, y_array: np.ndarray, threshold: float = 1e9) -> Tuple[pd.DataFrame, np.ndarray]:
+    """过滤超阈值的异常值（替代原inf过滤）"""
+    # 针对目标和约束列，判断是否超过阈值（惩罚值特征）
+    abnormal_mask = (y_array > threshold).any(axis=1)
+    # 保留正常数据（非异常）
+    valid_x = x_df[~abnormal_mask].copy()
+    valid_y = y_array[~abnormal_mask]
+    return valid_x, valid_y
 def dict_to_panda(param_dicts: List[Dict]) -> pd.DataFrame:
     """
     Convert a list of parameter dictionaries to a pandas DataFrame.
@@ -650,7 +881,116 @@ def obj(param_df: pd.DataFrame, args: argparse.Namespace) -> Tuple[np.ndarray, L
     results_array = evaluate_multiple_points(param_df, args)
 
     return results_array
+# write result(shape (suggestions_per_iter, 6),type: np.ndarray) to all_result_y.csv
+def save_results(results: np.ndarray, file_path: str, index_name: str = "index") -> None:
+    """
+    Save the results array to a txt file.eg. all_result_y.txt
+    Input: results - numpy array of shape (num_suggestions, 6)
+           file_path - path to the output txt file
+    6 columns: ["UGB","Area","PM","GM","DCGain","IOPA"]
+    """
+    df = pd.DataFrame(results,columns=["UGB","Area","PM","GM","DCGain","IOPA"]) # Convert to DataFrame,eg.
+    # 写入all_result_y.txt
+    with open(file_path, "a", encoding="utf-8") as f:
+        df.to_csv(f, header=f.tell()==0, index=False) # eg. if file is empty, write header, else append without header
+        f.write("\n") 
+def save_param(params: pd.DataFrame, file_path: str) -> None:
+    """
+    Save parameter DataFrame to CSV, preserving the original DataFrame index as a column.
+    Appends to file if it exists; writes header only when file is empty.
+    """
+    if params is None or params.shape[0] == 0:
+        return
 
+    df = params.copy()
+
+    # Append to CSV file; write header only if file is empty
+    with open(file_path, "a", encoding="utf-8") as f:
+        df.to_csv(f, header=(f.tell() == 0), index=False)
+        f.write("\n")
+def load_and_save_best_results(all_result_y_path: str, all_result_x_path: str, args) -> None:
+    """
+    从 save_results/save_param 生成的 txt 读取已保存的结果和对应参数，
+    找到可行点的 Pareto 前沿并把其中一个“最佳”参数写入 best_param_file（使用 write_param_file）。
+    返回 True 表示成功写入，False 表示未找到可行解或发生错误。
+    假设 y 文件列顺序：["UGB","Area","PM","GM","DCGain","IOPA"]
+    其中这些列其实是 hebo 返回的 [obj1, obj2, c1, c2, c3, c4]（与 run_muti_bo 中一致）。
+    可行性判断：PM<=0, GM<=0, IOPA<=0 （对应 c1,c2,c4 <= 0）
+    """
+    try:
+        # 读取所有结果和参数
+        y_df = pd.read_csv(all_result_y_path) 
+        x_df = pd.read_csv(all_result_x_path)
+        if y_df.shape[0] == 0 or x_df.shape[0] == 0:
+            logger.warning("No rows in results/params files.")
+            return False
+        # align lengths (use min to be safe)
+        n = min(len(y_df), len(x_df))
+        y = y_df.iloc[:n].values  # shape (n,6)
+        x = x_df.iloc[:n].reset_index(drop=True)
+
+        # 找到可行解
+        feasible_mask = (y_df.iloc[:,2]<= 0) & (y_df.iloc[:,3]<= 0) & (y_df.iloc[:,5]<= 0) # PM>=50, GM>=10, IOPA<=3
+        if not feasible_mask.any():
+            logger.warning("No feasible points found in saved results.")
+            return False
+
+        feasible_points = y[feasible_mask][:, :2]
+
+        dom_matrix = Dominator().calc_domination_matrix(feasible_points, None)
+        is_optimal = (dom_matrix >= 0).all(axis=1)
+        if not is_optimal.any():
+            logger.warning("No Pareto-optimal point identified among feasible points.")
+            return False
+
+        pareto_pts = feasible_points[is_optimal]
+        # choose one best by the same heuristic used earlier: min obj1 then min obj2
+        min_obj1 = pareto_pts[:, 0].min()
+        min_obj2 = pareto_pts[:, 1].min()
+
+        # map back to original index in y/x
+        feasible_indices = np.where(feasible_mask)[0]
+        optimal_feasible_indices = feasible_indices[np.where(is_optimal)[0]]
+
+        # try exact match first (with tolerance)
+        tol = 1e-9
+        match_idx = None
+        for oi in optimal_feasible_indices:
+            if (np.isclose(y[oi, 0], min_obj1, atol=tol) and np.isclose(y[oi, 1], min_obj2, atol=tol)):
+                match_idx = oi
+                break
+        if match_idx is None:
+            # fallback to first optimal feasible index
+            match_idx = int(optimal_feasible_indices[0])
+
+        best_params_series = x.iloc[match_idx]
+        best_result_series = y[match_idx] # eg. UGB, Area, PM, GM, DCGain, IOPA
+        # 将best_result_series转化为原来的数值形式
+        
+        best_result_series_converted = pd.Series({ 
+            "UGB": -best_result_series[0],
+            "Area": best_result_series[1],
+            "PM": 50-best_result_series[2],
+            "GM": -10+best_result_series[3],
+            "DCGain": 80-best_result_series[4],
+            "IOPA": 3+best_result_series[5]
+        }) # eg. {"UGB": 1.2e9, "Area": 1500.0, "PM": 60.0, "GM": 15.0, "DCGain": 85.0, "IOPA": 2.5}
+        # 写入 best_result_file
+         # eg. best_param.txt -> best_param_result.txt
+        with open(args.best_result_file, "w", encoding="utf-8") as f:
+            for key, value in best_result_series_converted.items():
+                f.write(f"{key}: {value}\n")
+        logger.info(f"Saved best results (row={match_idx}) to {args.best_result_file}")
+        # parse_hebo_params expects a one-row DataFrame
+        best_params_dict = parse_hebo_params(best_params_series.to_frame().T)
+         # eg. best_param.txt -> best_param_param.txt
+        write_param_file(best_params_dict, args.best_param_file)
+        logger.info(f"Saved best parameters (row={match_idx}) to {args.best_param_file}")
+        return True
+
+    except Exception as e:
+        logger.error(f"----------------------------Failed to load/save best params: {e}---------------------------------------------------")
+        return False
 def run_muti_bo(args: argparse.Namespace):
     """
     运行多进程 HEBO 优化主循环。
@@ -690,15 +1030,36 @@ def run_muti_bo(args: argparse.Namespace):
         # 4. 配置 HEBO 优化器
         opt_config = {
             'model_name': 'gpy', 
-            'num_epochs': 100,
-            'num_restarts': 5   
-        }
-        
+            'model_config': {
+                'num_epochs': 100, # 训练轮数
+                'num_restarts': 5, # 重启次数
+                'pred_likelihood': 'Gaussian', # 预测似然
+                'kernel':{
+                    'name': 'rbf', # 核函数类型
+                    'lengthscale': 0.15, # 核函数参数
+                    'variance': 0.4, # 核函数参数
+                    'ard': True # 自动相关检测
+                } # 核函数配置
+            },
+            'acq_config': {
+                'acq_name':'GeneralAcq', # 采集函数类型
+                'kappa':0.3, # 采集函数参数
+                'c_kappa':0.05,
+                'use_noise':False
+            }, # 获取采集函数配置
+            'trust_region': {
+                'initial_scale': 0.15,
+                'min_scale': 0.05,
+                'decay_rate': 0.95,
+            },  # 信赖域配置
+            'evo_pop':100,
+            'evo_iters':100 # 进化算法配置
+        }    
         opt = GeneralBO(
             space=design_space, 
             num_obj=num_obj, 
             num_constr=num_constr, 
-            model_config=opt_config
+            model_config=opt_config          
         )
 
         # 5. 初始设计 (Warm-up) 阶段
@@ -713,32 +1074,43 @@ def run_muti_bo(args: argparse.Namespace):
                 key = f"{inst}_{param}"
                 flat_params_dict[key] = value
         initial_params_num = [flat_params_dict]  # eg. [{"NM7_m": 10, "NM7_l": 0.8, "NM7_fw": 2.5}, ...]
-        init_x = dict_to_panda(initial_params_num) 
-        
-        init_y_hebo = obj(init_x, args)
+        init_x = dict_to_panda(initial_params_num)  # eg. columns: ["NM7_m", "NM7_l", "NM7_fw"], rows: samples,shape: (1, num_vars)
+
+       # init_y_hebo = obj(init_x, args) # eg. columns: ["UGB","Area","PM","GM","DCGain","IOPA"], rows: samples, shape: (1, 6)
         # 5b. 评估初始采样点
-        init_x_warm = opt.suggest(n_suggestions=n_init)
-        # 分批处理初始点
-        NUM_AVATIVA_TASKS = 9
-        init_x_warm_batches = np.array_split(init_x_warm, NUM_AVATIVA_TASKS) # EG. [DataFrame1, DataFrame2, ...]
-        init_y_warm_list = []
-        for batch in init_x_warm_batches:
-            batch_results = obj(batch, args)
-            init_y_warm_list.append(batch_results)
-        init_y_warm = np.vstack(init_y_warm_list) # EG. shape (n_init, 6)
-        # 过滤inf点
-        valid_indices = np.all(np.isfinite(init_y_warm), axis=1)
-        init_x_warm = init_x_warm[valid_indices] 
-        init_y_warm = init_y_warm[valid_indices]
-  
+        init_x_warm = opt.suggest(n_suggestions=n_init - 1) # eg. shape: (n_init, num_vars),type: pd.DataFrame
+        # 分批处理初始点使每批9个task
+        NUM_AVATIVA_TASKS = 9 # eg. 9个task并行
+        init_x_batches = pd.DataFrame()
+        for i in range(0,n_init,NUM_AVATIVA_TASKS):
+            if i == 0:
+                # 加入init_x至init_x_batches
+                first_x_batches = init_x_warm.iloc[i:i+NUM_AVATIVA_TASKS-1] # eg. shape: (min(NUM_AVATIVA_TASKS, n_init-i), num_vars),type: pd.DataFrame
+                init_x_batches = pd.concat([init_x, first_x_batches],ignore_index=True) 
+                # 评估init_x_batches
+                init_y_batches = obj(init_x_batches, args)  # eg. shape (num_suggestions, 6),type: np.ndarray
+                init_y_warm = init_y_batches
+                save_param(init_x_batches, all_result_x_path)
+                save_results(init_y_batches, all_result_y_path) # eg.value: np.ndarray shape (num_suggestions, 6)
+                load_and_save_best_results(all_result_y_path, all_result_x_path, args.best_param_file)
+                
+            else:
+                init_x_batches = init_x_warm.iloc[i:i+NUM_AVATIVA_TASKS]
+                init_y_batches = obj(init_x_batches, args)
+                save_param(init_x_batches, all_result_x_path)
+                save_results(init_y_batches, all_result_y_path)
+                load_and_save_best_results(all_result_y_path, all_result_x_path, args.best_param_file)
+                init_y_warm = np.vstack((init_y_warm, init_y_batches))
+        init_x_warm = pd.concat([init_x, init_x_warm],ignore_index=True)
+        # 过滤极大值点
+        init_x_warm, init_y_warm = filter_abnormal_values(init_x_warm, init_y_warm, threshold=1e9)
+      
 
         # 5c. 将初始数据 "喂" 给优化器
-        opt.observe(init_x, init_y_hebo)
+        opt.observe(init_x_warm, init_y_warm)
         logger.info(f"Initial design completed with {n_init} points.")
 
-        # (新增) 在主进程中写入日志
-        # for log_data in init_logs:
-        #     write_log_to_csv(log_data, all_result_x_path, all_result_y_path)
+        
         # -----------------------------------------------------------------
 
         # 6. 定义优化循环参数
@@ -757,113 +1129,40 @@ def run_muti_bo(args: argparse.Namespace):
             rec_df = opt.suggest(n_suggestions=suggestions_per_iter)
             
             # (修改) 捕获 HEBO 结果
-            eval_results_hebo = obj(rec_df, args) # eg. shape (suggestions_per_iter, 6)
-            # 将结果写入all_result_y_path 和 all_result_x_path
-            eval_logs = []
-            for idx in range(rec_df.shape[0]):
-                param_series = rec_df.iloc[idx]
-                hebo_result = eval_results_hebo[idx]
-                ugb = -hebo_result[0]
-                area = hebo_result[1]
-                pm_margin = hebo_result[2]
-                gm_margin = hebo_result[3]
-                dcgain_margin = hebo_result[4]
-                iopa_margin = hebo_result[5]
-
-                log_data = {
-                    "index": -1,  # Index can be set if needed
-                    "UGB": ugb,
-                    "total_area": area,
-                    "Phase_Margin": 50.0 - pm_margin,
-                    "Gain_Margin": gm_margin - 10.0,
-                    "Gain_db": 80.0 - dcgain_margin,
-                    "I_OPA": 3.0 + iopa_margin,
-                    "params": param_series.to_dict(),
-                    "hebo_results": hebo_result.tolist()
-                }
-                eval_logs.append(log_data)
-                write_log_to_csv(log_data, all_result_x_path, all_result_y_path)
-            # 过滤掉包含inf的点
-            finite_mask = np.all(np.isfinite(eval_results_hebo), axis=1)
-            rec_df = rec_df[finite_mask]
-            eval_results_hebo = eval_results_hebo[finite_mask]
+            eval_results_hebo = obj(rec_df, args) # eg. shape (suggestions_per_iter, 6),type: np.ndarray
+            save_param(rec_df, all_result_x_path)
+            save_results(eval_results_hebo, all_result_y_path) # eg.value: np.ndarray
+            # 过滤掉极大值
+            rec_df, eval_results_hebo = filter_abnormal_values(rec_df, eval_results_hebo, threshold=1e9)
+            # finite_mask = np.all(np.isfinite(eval_results_hebo), axis=1)
+            # rec_df = rec_df[finite_mask]
+            # eval_results_hebo = eval_results_hebo[finite_mask]
             # 7c. 将结果“喂”回给优化器
             opt.observe(rec_df, eval_results_hebo)
-            
-            # 每4轮打印一次当前最佳结果
-            if (i + 1) % 4 == 0:
-                if opt.y is not None and len(opt.y) > 0:
-                    y_data = opt.y
-                    constraint_check = y_data[:, [2,3,5]] 
-                    feasible_mask = (constraint_check <= 0).all(axis=1)
-                    if feasible_mask.any():
-                        feasible_points = y_data[feasible_mask][:, :num_obj]
-                        dom_matrix = Dominator().calc_domination_matrix(feasible_points, None)
-                        is_optimal = (dom_matrix >= 0).all(axis = 1)
-                        pareto_front = feasible_points[is_optimal]
-                        
-                        min_obj1 = pareto_front[:, 0].min() # 最佳 -UGB
-                        min_obj2 = pareto_front[:, 1].min() # 最佳 Area
-                        logger.info(f"Iteration {i+1} Best Feasible: UGB = {-min_obj1:.2e}, Area = {min_obj2:.2f}")
-                        # 打印时间
-                        logger.info(f"Iteration {i+1} Time Elapsed: {time.time() - start_time:.2f} seconds")
-                        # 将结果写入args.best_param_file
-                        if args.best_param_file:
-                            best_index = np.where((y_data[:,0] == min_obj1) & (y_data[:,1] == min_obj2))[0][0]
-                            best_params_series = opt.X.iloc[best_index]
-                            best_params_dict = parse_hebo_params(best_params_series.to_frame().T)
-                            write_param_file(best_params_dict, args.best_param_file)
-                            logger.info(f"Saved best parameters to {args.best_param_file}")
-                    else:
-                        logger.info(f"Iteration {i+1}: No feasible points found yet.")
+            # 每2轮打印一次当前最佳结果
+            if (i + 1) % 2 == 0:
+                load_and_save_best_results(all_result_y_path, all_result_x_path, args.best_param_file)
+                  
 
         end_time = time.time()
         logger.info(f"--- Optimization Finished ---")
         print(f"Total optimization time (BO loop only): {end_time - start_time:.2f} seconds")
 
-        # # 8. 提取并保存最终的帕累托前沿
-        # if opt.y is not None and len(opt.y) > 0:
-        #     y_data = opt.y # eg. shape (num_total_points, 6),value: [-UGB, Area, c1, c2, c3, c4]
-        #     x_data = opt.X 
-        #     constraint_check = y_data[:, [2,3,5]] 
-        #     feasible_mask = (constraint_check <= 0).all(axis=1)
-        #     # print(y_data[:, num_obj:] eg. [[-10.  5.  -20.   0.5], [ 0.  0.  0.   0.] ...]
-        #     if feasible_mask.any():
-        #         feasible_x_df = x_data[feasible_mask]
-        #         feasible_y = y_data[feasible_mask]
 
-        #         dom_matrix = Dominator().calc_domination_matrix(feasible_y[:, :num_obj], None)
-        #         is_optimal = (dom_matrix >= 0).all(axis = 1)
-                
-        #         final_pareto_x_df = feasible_x_df.iloc[is_optimal]
-        #         final_pareto_y = feasible_y[is_optimal]
-
-        #         logger.info(f"Found {len(final_pareto_y)} total feasible Pareto optimal points.")
-                
-        #         results_df = final_pareto_x_df.copy()
-        #         results_df['obj_neg_UGB'] = final_pareto_y[:, 0]
-        #         results_df['obj_Area'] = final_pareto_y[:, 1]
-        #         results_df['const_PM_margin'] = final_pareto_y[:, 2] 
-        #         results_df['const_GM_margin'] = final_pareto_y[:, 3] 
-        #         results_df['const_DCGain_margin'] = final_pareto_y[:, 4]
-        #         results_df['const_IOPA_margin'] = final_pareto_y[:, 5]
-
-        #         results_filename = os.path.join(OUTPUT_MUTI_DIR["results"], "hebo_pareto_results.csv")
-        #         results_df.to_csv(results_filename, index=False)
-        #         logger.info(f"Saved final Pareto results to {results_filename}")
-
-        #     else:
-        #         logger.warning("Optimization finished, but no feasible solutions were found.")
     except Exception as e:
         logger.error(f"Error during main optimization phase: {e}")
         return
     
-
-        # (新增) 在 main 函数中定义日志文件路径
-        
 def main():
     # 12. (修改) 在 main 的开头解析 args
     args = parse_arguments()
+    if args.init == True:
+        for dir_path in OUTPUT_MUTI_DIR.values():
+            if dir_path != OUTPUT_MUTI_DIR["base"]:
+                os.makedirs(dir_path, exist_ok=True)
+        get_graph(args=args)
+        param_reduce(args=args)
+    print(f"最佳结果存放位置{os.path.join(OUTPUT_MUTI_DIR['results'], 'best_results.txt')}")
     if args.verbose: # eg. --verbose
         print("\n[VERBOSE] Starting optimization with parameters:")
         print(f"  Aether Library: {args.ae_lib}")
@@ -876,9 +1175,7 @@ def main():
     #     copy_multi_process_libs(args) # 复制多进程库
     run_muti_bo(args)
 
-    
-
-if __name__ == "__main__":
+if __name__ == "__main__":  
     logging.basicConfig(level=logging.INFO, 
                         format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
                         handlers=[logging.StreamHandler(sys.stdout)])
