@@ -529,13 +529,13 @@ def parse_hebo_params(param_df: pd.DataFrame) -> Dict[str, str]:
             logging.warning(f"unkonwn param type：{param_type}，skip")
     return param_dict
 
-def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
+def write_param_file(param_dict: Dict[str, str], output_path: str,args: argparse.Namespace) -> None:
     """
     基于赛题初始参数模板，写入HEBO优化后的参数，生成临时参数文件
     输入：param_dict - 解析后的赛题参数，output_path - 临时参数文件路径
     """
     # 读取初始参数文件模板（保留非优化参数，仅替换优化变量）
-    with open(os.path.join(OUTPUT_MUTI_DIR["base"]), "r", encoding="utf-8") as f:
+    with open(args.param_file, "r", encoding="utf-8") as f:
         base_lines = f.readlines()
 
     # 替换优化变量的值，保留其他参数（如固定偏置）
@@ -729,7 +729,7 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
 
         # 3. 写入唯一的临时参数文件
         temp_param_file = os.path.join(OUTPUT_MUTI_DIR["temp"], f"temp_params_pid{current_pid}_tid{current_tid}_index{index}.txt")
-        write_param_file(param_dict_for_file, temp_param_file)
+        write_param_file(param_dict_for_file, temp_param_file,args)
 
         if not os.path.exists(temp_param_file):
             logger.error(f"Failed to create temp file: {temp_param_file}")
@@ -1043,7 +1043,7 @@ def load_and_save_best_results(all_result_y_path: str, all_result_x_path: str, a
         # parse_hebo_params expects a one-row DataFrame
         best_params_dict = parse_hebo_params(best_params_series.to_frame().T)
          # eg. best_param.txt -> best_param_param.txt
-        write_param_file(best_params_dict, args.best_param_file)
+        write_param_file(best_params_dict, args.best_param_file,args)
         logger.info(f"Saved best parameters (row={match_idx}) to {args.best_param_file}")
         return True
 
