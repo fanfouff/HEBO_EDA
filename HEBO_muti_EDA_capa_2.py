@@ -44,36 +44,66 @@ OUTPUT_MUTI_DIR = {
     "reduce": os.path.join(BASE_DIR, "output/reduced"),
     "results": os.path.join(BASE_DIR, "output/results_muti"),
     "temp": os.path.join(BASE_DIR, "output/temp_muti"),
-    "base": os.path.join(BASE_DIR, "case1_extractcdfVal_0.txt") # eg. ./case1_extractcdfVal_0.txt
+    "base": os.path.join(BASE_DIR, "case2_extractcdfVal_0.txt") # eg. ./case1_extractcdfVal_0.txt
 }
+
 def get_next_run_number():
     # 计数器文件路径
     COUNTER_FILE = os.path.join(OUTPUT_MUTI_DIR["temp"], "run_counter.txt")
     # 临时参数文件保存目录
     TEMP_PARAM_FILE_TEMPLATE = OUTPUT_MUTI_DIR["temp"]
-    def get_next_run_number():
-        """获取下一次运行的序号（从1开始），并更新计数器文件"""
-        # 确保保存结果的目录存在
-        os.makedirs(TEMP_PARAM_FILE_TEMPLATE, exist_ok=True)
+    """获取下一次运行的序号（从1开始），并更新计数器文件"""
+    # 确保保存结果的目录存在
+    os.makedirs(TEMP_PARAM_FILE_TEMPLATE, exist_ok=True)
+    
+    # 读取当前计数器（如果文件不存在，从0开始）
+    if os.path.exists(COUNTER_FILE):
+        with open(COUNTER_FILE, "r") as f:
+            try:
+                current = int(f.read().strip())
+            except ValueError:
+                current = 0  # 文件内容异常时重置
+    else:
+        current = 0
+    
+    # 下一次序号 = 当前 + 1
+    next_num = current + 1
+    
+    # 更新计数器文件
+    with open(COUNTER_FILE, "w") as f:
+        f.write(str(next_num))
+    return next_num
+class CustomFormatter(logging.Formatter):
+    """自定义 Formatter，为不同的日志级别添加 ANSI 颜色代码"""
+
+    # ANSI 颜色代码
+    grey = "\x1b[38;20m"
+    green = "\x1b[32m"
+    yellow = "\x1b[33m"
+    red = "\x1b[31m"
+    bold_red = "\x1b[31;1m"
+    reset = "\x1b[0m"
+
+    # 日志格式模板
+    # 我们使用 %(levelname)-8s 来确保级别名称（如 "INFO", "ERROR"）对齐
+    base_format = "%(asctime)s - %(name)s - %(levelname)-8s - %(message)s"
+
+    # 映射：日志级别 -> 带颜色的格式
+    FORMATS = {
+        logging.DEBUG: grey + base_format + reset,
+        logging.INFO: green + base_format + reset,
+        logging.WARNING: yellow + base_format + reset,
+        logging.ERROR: red + base_format + reset,
+        logging.CRITICAL: bold_red + base_format + reset
+    }
+
+    def format(self, record):
+        # 1. 获取此记录级别的格式
+        log_fmt = self.FORMATS.get(record.levelno)
         
-        # 读取当前计数器（如果文件不存在，从0开始）
-        if os.path.exists(COUNTER_FILE):
-            with open(COUNTER_FILE, "r") as f:
-                try:
-                    current = int(f.read().strip())
-                except ValueError:
-                    current = 0  # 文件内容异常时重置
-        else:
-            current = 0
-        
-        # 下一次序号 = 当前 + 1
-        next_num = current + 1
-        
-        # 更新计数器文件
-        with open(COUNTER_FILE, "w") as f:
-            f.write(str(next_num))
-        
-        return next_num
+        # 2. 创建一个临时的 formatter 实例并使用它
+        formatter = logging.Formatter(log_fmt)
+        return formatter.format(record)
 def get_graph(args:argparse.Namespace):
     targets = []  # save instance identifiers
     with open(os.path.join(args.param_file), "r") as f:
@@ -270,14 +300,24 @@ def parse_arguments():
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
     parser.add_argument('--param_file', help='Parameter file path',default= f"{os.path.join(OUTPUT_MUTI_DIR['base'])}")
-    parser.add_argument('--init_num',help='warm up num(never include init solve)',default=5)
-    parser.add_argument('--iter', type=int, help='Number of optimization iterations',default=3,)
-    parser.add_argument('--init', help='Whether to initialize the optimization process',default=True, action='store_true')
-
+    parser.add_argument('--init_num',help='warm up num(never include init solve)',default=40)
+    parser.add_argument('--iter', type=int, help='Number of optimization iterations',default=20,)
+    parser.add_argument('--init', help='Whether to initialize the optimization process',default=False, action='store_true')
+    parser.add_argument('--break_iter',help='break optimization when get satisfied result',default=False, action='store_true')
+    parser.add_argument('--convergence_value', help='UGB,AREA,PM,G_DB,GM,I_OPA',default=[-90000000,7000,0,0,0,-1], action='store_true')
+    
+    # --- START: 修正部分 ---
+    
+    # 1. 确保 --output_path 只被定义一次
     parser.add_argument('--output_path', help='Output directory path',default = f"./case2_results")
+    
+    # 2. (来自上次请求) 取消注释 --output_file 并移除 'required=True'
+    parser.add_argument('--output_file', help='Output file name',default = "output.log")
+
+    # --- END: 修正部分 ---
+
     parser.add_argument('--best_param_file', help='File to save the best parameters found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], '2025_EDA_case2_best_params.txt')}")
     parser.add_argument('--best_result_file', help='File to save the best results found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], '2025_EDA_case2_best_results.txt')}")
-    # parser.add_argument('--output_file', required=True, help='Output file name',default = "output.log")
 
     # Optional parameters
     
@@ -421,13 +461,13 @@ def build_design_space(initial_params_dict: dict) -> DesignSpace:
             if inst.startswith(('P', 'N')):
                 if param == 'm': # Multiplier(m)
                     # 范围: 1, 2, ..., 50 (整数) 
-                    params_list.append({'name': key, 'type': 'int', 'lb': 1, 'ub': 50})
+                    params_list.append({'name': key, 'type': 'int', 'lb': 1, 'ub': 20})
                 elif param == 'l': # 晶体管 长度
                     # 范围: 0.13um - 20um 
                     params_list.append({'name': key, 'type': 'num', 'lb': 0.13, 'ub': 20.0})
                 elif param == 'fw': # 晶体管 宽度
                     # 范围: 0.15um - 50um 
-                    params_list.append({'name': key, 'type': 'num', 'lb': 0.15, 'ub': 50.0}) 
+                    params_list.append({'name': key, 'type': 'num', 'lb': 0.15, 'ub': 30.0}) 
             # R
             elif inst.startswith('R'):
                 if param == 'segW': # 电阻/电容 宽度
@@ -435,10 +475,10 @@ def build_design_space(initial_params_dict: dict) -> DesignSpace:
                     params_list.append({'name': key, 'type': 'num', 'lb': 0.42, 'ub': 10.0})
                 elif param == 'segL': # 电阻/电容 长度
                     # 范围: 5um - 100um 
-                    params_list.append({'name': key, 'type': 'num', 'lb': 5.0, 'ub': 100.0})
+                    params_list.append({'name': key, 'type': 'num', 'lb': 5.0, 'ub': 20.0})
                 elif param == 'Segments':
                     # 范围: 1 - 100 (整数) 
-                    params_list.append({'name': key, 'type': 'int', 'lb': 1, 'ub': 100})
+                    params_list.append({'name': key, 'type': 'int', 'lb': 1, 'ub': 20})
             # C
             elif inst.startswith('C'):
                 if param == 'fw': # 晶体管 宽度
@@ -449,7 +489,7 @@ def build_design_space(initial_params_dict: dict) -> DesignSpace:
                     params_list.append({'name': key, 'type': 'num', 'lb': 4.0, 'ub': 30.0})
                 elif param == 'm': # 电阻/电容 长度
                     # 范围: 1 - 100 (整数) 
-                    params_list.append({'name': key, 'type': 'int', 'lb': 1, 'ub': 100})
+                    params_list.append({'name': key, 'type': 'int', 'lb': 1, 'ub': 20})
             else:
                 logger.warning(f"unknown parameter '{param}' (from {key}) will be skipped.")
 
@@ -511,7 +551,7 @@ def write_param_file(param_dict: Dict[str, str], output_path: str) -> None:
             for key in ["m", "l", "w", "fw"]:
                 parts_ref = f"{parts[0]}_{key}"
                 parts_mir = f"{parts[1]}_{key}"
-                mirror_params[parts_mir] = parts_ref
+                mirror_params[parts_mir] = parts_ref# TODO: map mirror param to reference param
 
     # 更新param_dict以包含镜像参数的值
     for mirror_key, ref_key in mirror_params.items():
@@ -947,7 +987,13 @@ def load_and_save_best_results(all_result_y_path: str, all_result_x_path: str, a
         # choose one best by the same heuristic used earlier: min obj1 then min obj2
         min_obj1 = pareto_pts[:, 0].min()
         min_obj2 = pareto_pts[:, 1].min()
-
+        # 当UGB接近90000000且Area接近7000时,I_OPA接近2将args.break_iter设为True
+        convergence = ((y_df.iloc[:,4]<0) & 
+            (y_df.iloc[:,0]<args.convergence_value[0]) & 
+            (y_df.iloc[:,1]<args.convergence_value[1]) & 
+            (y_df.iloc[:,5]>args.convergence_value[5]))
+        if convergence.all():
+            args.break_iter = True
         # map back to original index in y/x
         feasible_indices = np.where(feasible_mask)[0]
         optimal_feasible_indices = feasible_indices[np.where(is_optimal)[0]]
@@ -1102,7 +1148,7 @@ def run_muti_bo(args: argparse.Namespace):
             all_y_batches.append(init_y_batches)
             save_param(init_x_batches, all_result_x_path)
             save_results(init_y_batches, all_result_y_path)
-            load_and_save_best_results(all_result_y_path, all_result_x_path, args.best_param_file)
+            load_and_save_best_results(all_result_y_path, all_result_x_path, args)
         init_y_warm = np.vstack(all_y_batches) # eg. shape (n_init, 6),type: np.ndarray
         init_x_warm = pd.concat([init_x, init_x_warm],ignore_index=True)
         # 过滤极大值点
@@ -1144,12 +1190,18 @@ def run_muti_bo(args: argparse.Namespace):
             opt.observe(rec_df, eval_results_hebo)
             # 每2轮打印一次当前最佳结果
             if (i + 1) % 2 == 0:
-                load_and_save_best_results(all_result_y_path, all_result_x_path, args.best_param_file)
+                load_and_save_best_results(all_result_y_path, all_result_x_path, args)
+                if args.break_iter == True:
+                    logger.info(f"--- Convergence criteria met. Stopping optimization early at iteration {i+1}. ---")
+                    break
                   
 
         end_time = time.time()
         logger.info(f"--- Optimization Finished ---")
-        print(f"Total optimization time (BO loop only): {end_time - start_time:.2f} seconds")
+        with open(all_result_y_path , "a", encoding="utf-8") as f:
+            f.write(f"Total optimization time (BO loop only): {end_time - start_time:.2f} seconds\n")
+            # 初始点数量，并行数量和迭代数量
+            f.write(f"Initial points: {n_init}, Suggestions per iteration: {suggestions_per_iter}, Iterations: {args.iter}\n")
 
 
     except Exception as e:
@@ -1165,7 +1217,7 @@ def main():
                 os.makedirs(dir_path, exist_ok=True)
         get_graph(args=args)
         param_reduce(args=args)
-    print(f"最佳结果存放位置{os.path.join(OUTPUT_MUTI_DIR['results'], 'best_results.txt')}")
+    print(f"best_param_location:{args.best_param_file}")
     if args.verbose: # eg. --verbose
         print("\n[VERBOSE] Starting optimization with parameters:")
         print(f"  Aether Library: {args.ae_lib}")
@@ -1179,9 +1231,27 @@ def main():
     run_muti_bo(args)
 
 if __name__ == "__main__":  
-    logging.basicConfig(level=logging.INFO, 
-                        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-                        handlers=[logging.StreamHandler(sys.stdout)])
+    # logging.basicConfig(level=logging.INFO, 
+    #                     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
+    #                     handlers=[logging.StreamHandler(sys.stdout)])
+    # 1. 获取 root logger
+    logger = logging.getLogger()
+    logger.setLevel(logging.INFO) # 设置全局级别
+
+    # 2. (重要) 清除所有可能已存在的 handler
+    #    (防止 basicConfig 或其他地方的重复日志)
+    if logger.hasHandlers():
+        logger.handlers.clear()
+
+    # 3. 创建一个 StreamHandler (输出到 stdout)
+    handler = logging.StreamHandler(sys.stdout)
+    
+    # 4. (关键) 将 handler 的 formatter 设置为我们的 CustomFormatter 实例
+    handler.setFormatter(CustomFormatter())
+
+    # 5. 将 handler 添加到 logger
+    logger.addHandler(handler)
     # 运行主优化
     main()
         
+

@@ -264,12 +264,6 @@ def read_parameters(file_name, dummy_devices: List[str] = None) -> Dict[str, Par
         lines = param_file.readlines()
         for line in lines:
             fields = line.strip().replace('"', '').replace(" ", "").split(',')
-            save_file_path = "~/Desktop/param_opti.txt"
-            save_file_path_1 = os.path.expanduser(save_file_path)
-            with open(save_file_path_1, 'w') as f:
-                f.write(f"change_qian:{line}")
-                f.write("\n\n")
-            print(f"{fields}")
             if fields[0] == "parameter":
                 name = fields[1]
                 index = name.rfind("_")
@@ -295,8 +289,6 @@ def read_parameters(file_name, dummy_devices: List[str] = None) -> Dict[str, Par
                     param = Parameter(name, 'continuous', param_value, min_val, max_val, is_dummy)
                 parameters[name] = param
         print(f'==== Read {len(parameters)} parameters successfully, param file: {file_name} ====\n')
-
-
     return parameters
 
 
@@ -311,6 +303,7 @@ class SimulatePlatform:
         mde_view: str = None,
         output_path: str = None,
         output_file: str = None,
+        best_param_file: str = None,
         symmetry_constraints: Optional[SymmetryConstraint] = None,
         dummy_params: Dict[str, Parameter] = None
     ):
@@ -322,6 +315,7 @@ class SimulatePlatform:
         self.mde_view = mde_view
         self.output_path = output_path
         self.output_file = output_file
+        self.best_param_file = best_param_file
         self.symmetry_constraints = symmetry_constraints
         self.dummy_params = dummy_params or {}
         self.best_fitness = 1e10
@@ -643,18 +637,14 @@ class SimulatePlatform:
         elif (scores['I_OPA'] > 0.003):  # constraint I_OPA <= 3 mA
             fitness += 1e6
 
+        # Expected UGB to be large
         if (scores['UGB'] == -float("inf")):
             fitness += 1e9
-
-        if (fitness > 1e8):
-            print(f"==== iter {self.iter_count} fitness: {fitness}")
-            return fitness
-
-        # Expected UGB to be large
-        ugb = scores['UGB']
-        if (self.base_ugb < 1.0):
-            self.base_ugb = ugb
-        fitness -= (ugb / self.base_ugb * 150.0)
+        else:
+            ugb = scores['UGB']
+            if (self.base_ugb < 1.0):
+                self.base_ugb = ugb
+            fitness -= (ugb / self.base_ugb * 150.0)
 
         # Expected small area
         area = scores['Total_Area']
@@ -670,6 +660,8 @@ class SimulatePlatform:
             self.best_iter = self.iter_count
             self.best_path = f"{self.output_path}/iter_{self.iter_count}"
             print(f"New best score: {fitness}")
+
+            extract_params(self.ae_lib, self.ae_cell, self.ae_view, f"{self.best_param_file}")
 
             with open(f"{self.output_path}/best_result.txt", 'w') as best_f:
                 best_f.write(f"Best iter    : {self.best_iter}\n")
@@ -770,9 +762,12 @@ def parse_arguments():
     parser.add_argument('--ae_view', required=True, help='Aether view name')
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
-    parser.add_argument('--param_file', required=True, help='Parameter file path')
-    parser.add_argument('--output_path', required=True, help='Output directory path')
-    parser.add_argument('--output_file', required=True, help='Output file name')
+    parser.add_argument('--param_file', required=True, help='Parameter file name')
+    parser.add_argument('--best_param_file', required=True, help='Out best parameter file name')
+
+    # Option Parameters
+    parser.add_argument('--output_path', default='./results', help='Output directory path')
+    parser.add_argument('--output_file', default='output.log', help='Output file name')
     parser.add_argument('--symmetry_devices', default='', 
                         help='Symmetry devices in format "(inst1,inst2,inst3),(inst4,inst5)"')
     parser.add_argument('--dummy_devices', default='', 
@@ -806,6 +801,7 @@ if __name__ == "__main__":
         print(f"  Output Path: {args.output_path}")
         print(f"  Output File: {args.output_file}")
         print(f"  Parameter File: {args.param_file}")
+        print(f"  Output Best Parameter File: {args.best_param_file}")
         print(f"  Max Iterations: {args.max_iter}")
         print(f"  Population Size: {args.pop_size}")
         print(f"  Dummy Devices: {args.dummy_devices}\n")
@@ -852,6 +848,7 @@ if __name__ == "__main__":
         mde_view=args.mde_view,
         output_path=args.output_path,
         output_file=args.output_file,
+        best_param_file=args.best_param_file,
         symmetry_constraints=symmetry_constraints,
         dummy_params=dummy_params
     )
@@ -866,19 +863,25 @@ if __name__ == "__main__":
                 platform.reverse_mapping[reduced_name] = []
             platform.reverse_mapping[reduced_name].append(orig_name)
 
-    if args.set_params:
-        platform.only_set_params(parameters)
+    platform.run_de_optimization(
+        reduced_params=reduced_parameters,
+        max_iter=args.max_iter,
+        pop_size=args.pop_size
+    )
 
-    if args.evaluate:
-        platform.evaluate()
+    # if args.set_params:
+    #     platform.only_set_params(parameters)
 
-    if args.use_algorithm_de:
-        # Run differential evolution optimization
-        platform.run_de_optimization(
-            reduced_params=reduced_parameters,
-            max_iter=args.max_iter,
-            pop_size=args.pop_size
-        )
+    # if args.evaluate:
+    #     platform.evaluate()
+
+    # if args.use_algorithm_de:
+    #     # Run differential evolution optimization
+    #     platform.run_de_optimization(
+    #         reduced_params=reduced_parameters,
+    #         max_iter=args.max_iter,
+    #         pop_size=args.pop_size
+    #     )
 
     if args.verbose:
         print("\n[VERBOSE] Optimization completed")
