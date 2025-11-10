@@ -139,6 +139,7 @@ def get_graph(args:argparse.Namespace):
                     else:
                         graph_f.write(f"{inst_name} Body connect,{p.net.name}\n")
                         # Get topology information (this is a simple example, actual implementation may vary)
+    ae.dbCloseCV(cv)
     print("topogy info have loaded to graph_eda.txt")
 def parse_graph_file(file_path):
     """
@@ -299,7 +300,7 @@ def parse_arguments():
     parser.add_argument('--ae_view', required=True, help='Aether view name')
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
-    parser.add_argument('--param_file', required=True, help='Parameter file path')
+    parser.add_argument('--param_file', help='Parameter file path',default= f"./case1_extractcdfVal_0.txt")
     parser.add_argument('--init_num',help='warm up num(never include init solve)',default=40)
     parser.add_argument('--iter', type=int, help='Number of optimization iterations',default=20,)
     parser.add_argument('--init', help='Whether to initialize the optimization process',default=True, action='store_true')
@@ -1022,7 +1023,7 @@ def load_and_save_best_results(all_result_y_path: str, all_result_x_path: str, a
             # fallback to first optimal feasible index
             match_idx = int(optimal_feasible_indices[0])
 
-        best_params_series = x.iloc[match_idx]
+        best_params_series = x.iloc[match_idx] # eg. NM7_m, NM7_l, NM7_fw, ...
         best_result_series = y[match_idx] # eg. UGB, Area, PM, GM, DCGain, IOPA
         # 将best_result_series转化为原来的数值形式
         
@@ -1041,8 +1042,8 @@ def load_and_save_best_results(all_result_y_path: str, all_result_x_path: str, a
                 f.write(f"{key}: {value}\n")
         logger.info(f"Saved best results (row={match_idx}) to {args.best_result_file}")
         # parse_hebo_params expects a one-row DataFrame
-        best_params_dict = parse_hebo_params(best_params_series.to_frame().T)
-         # eg. best_param.txt -> best_param_param.txt
+        best_params_dict = parse_hebo_params(best_params_series.to_frame().T) # EG. {"NM7_m": "10", "NM7_l": "0.8", "NM7_fw": "2.5", ...}
+         
         write_param_file(best_params_dict, args.best_param_file,args)
         logger.info(f"Saved best parameters (row={match_idx}) to {args.best_param_file}")
         return True
