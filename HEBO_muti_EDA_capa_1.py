@@ -324,7 +324,7 @@ def parse_arguments():
 
     # Optional parameters
     
-    parser.add_argument('--process', type=int, default=1,
+    parser.add_argument('--process', type=int, default=9,
                         help='Number of process') 
     parser.add_argument('--verbose', action='store_true',
                        help='Enable verbose output for debugging')
@@ -815,6 +815,8 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     # 1. 创建两个列表分别存储 HEBO 结果
     hebo_results_list = []
     # --- 修正结束 ---
+    results_dict = {}
+    num_tasks_started = param_df.shape[0] # 您启动的任务总数
 
     status_queue = multiprocessing.Queue()
         # Create child processes with different configurations
@@ -844,32 +846,49 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     
     success = monitor_processes(processes, status_queue)
                 
-        # Cleanup queue
-    # 修改 evaluate_multiple_points 中的队列处理
+      # 2. (修改) 修改队列处理逻辑
+    collected_count = 0
     
-    # --- 修正开始 ---
-    while not status_queue.empty():
+    # 持续从队列读取，直到收集到所有已启动任务的结果
+    while collected_count < num_tasks_started:
         try:
-            item = status_queue.get(timeout=1.0)  # 一次读取完整元组 (增加超时) eg. (task_id, "ALIVE", "[-1.2e+09, 1500.0, -10.0, 5.0, -20.0, 0.5]")
+            # 使用带超时的 get，以防万一有进程崩溃未放入结果
+            # 注意：monitor_processes 应该已确保进程结束，但安全起见
+            item = status_queue.get(timeout=10.0) 
             
-            # 2. 检查 3 个条目
             if len(item) != 3:
-                logger.warning(f"Invalid queue item format (expected 3, got {len(item)}): {item}")
+                logger.warning(f"Invalid queue item format: {item}")
                 continue
                 
-            # 3. 解包 3 个条目
             task_id, status, hebo_results = item
             
-            # 4. 分别存入两个列表
-            hebo_results_list.append(hebo_results)
-            
-            logger.info(f"Main process received result from Task {task_id} (Status: {status})")
+            # 3. (关键) 按 task_id 存入字典
+            if task_id not in results_dict:
+                results_dict[task_id] = hebo_results
+                collected_count += 1
+                logger.info(f"Main process received result from Task {task_id} (Status: {status}). Collected {collected_count}/{num_tasks_started}.")
+            else:
+                 logger.warning(f"Received duplicate result for Task {task_id}. Ignoring.")
 
-        except Exception as e:
-            logger.error(f"Failed to process queue item: {e}")
-    
-    # 5. 取回所有值返回np数组
-    return np.array(hebo_results_list)
+        except Exception as e: # 比如 queue.Empty (超时)
+            logger.error(f"Failed to process queue item or timed out waiting: {e}")
+            logger.warning(f"Only collected {collected_count} out of {num_tasks_started} results.")
+            break # 退出循环，避免卡死
+
+    # 4. (关键) 按 task_id 顺序 (0, 1, 2...) 重建列表
+    ordered_results_list = []
+    for i in range(num_tasks_started):
+        if i in results_dict:
+            ordered_results_list.append(results_dict[i])
+        else:
+            # 如果某个任务失败了，必须填充一个“惩罚”结果，以保持数组形状一致
+            logger.error(f"Missing result for Task {i}! Appending penalty values.")
+            # 您的标准惩罚值 [obj1, obj2, c1, c2, c3, c4]
+            penalty = [1e10, 1e10, 1e3, 1e3, 1e3, 1e3] 
+            ordered_results_list.append(penalty)
+
+    # 5. 返回按 Task ID 顺序排列的Numpy数组
+    return np.array(ordered_results_list)
     
     # --- 修正结束 ---
 
@@ -1177,7 +1196,7 @@ def run_muti_bo(args: argparse.Namespace):
         logger.info(f"Iterations: {num_iterations}, Suggestions per iteration: {suggestions_per_iter}")
         logger.info(f"Total simulations to run: {n_init + num_iterations * suggestions_per_iter}")
 
-        start_time = time.time()
+        start_time = time.time() 
 
         # 7. 运行 BO 智能循环
         for i in range(num_iterations):

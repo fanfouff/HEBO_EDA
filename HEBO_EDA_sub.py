@@ -139,7 +139,6 @@ def get_graph(args:argparse.Namespace):
                     else:
                         graph_f.write(f"{inst_name} Body connect,{p.net.name}\n")
                         # Get topology information (this is a simple example, actual implementation may vary)
-    ae.dbCloseCV(cv)
     print("topogy info have loaded to graph_eda.txt")
 def parse_graph_file(file_path):
     """
@@ -300,14 +299,12 @@ def parse_arguments():
     parser.add_argument('--ae_view', required=True, help='Aether view name')
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
-    parser.add_argument('--param_file', help='Parameter file path',default= f"./case1_extractcdfVal_0.txt")
+    parser.add_argument('--param_file',help='Parameter file path',default=os.path.join(OUTPUT_MUTI_DIR["base"]))
     parser.add_argument('--init_num',help='warm up num(never include init solve)',default=40)
-    parser.add_argument('--iter', type=int, help='Number of optimization iterations',default=20,)
-    parser.add_argument('--init', help='Whether to initialize the optimization process',default=True, action='store_true')
+    parser.add_argument('--iter', type=int, help='Number of optimization iterations',default=10,)
+    parser.add_argument('--init', help='Whether to initialize the optimization process',default=False, action='store_true')
     parser.add_argument('--break_iter',help='break optimization when get satisfied result',default=False, action='store_true')
     parser.add_argument('--convergence_value', help='UGB,AREA,PM,G_DB,GM,I_OPA',default=[-90000000,7000,0,0,0,-1], action='store_true')
-    parser.add_argument('--area_base', type=float, help='Base area value for scoring',default=5000.0)
-    parser.add_argument('--ugb_base', type=float, help='Base UGB value for scoring',default=60000000.0)
     
     # --- START: 修正部分 ---
     
@@ -402,7 +399,7 @@ def convert_parameters(params_dict):
         converted_dict[inst] = converted_params
     return converted_dict
 
-def extract_parameters(args: argparse.Namespace) -> dict:
+def extract_parameters(args) -> dict:
     """
     get parameters from file and return as dictionary.
     return format: {instance_name: {parameter_name: parameter_value}}, for example:
@@ -422,7 +419,7 @@ def extract_parameters(args: argparse.Namespace) -> dict:
     # 2. parse case1_extractcdfVal_0.txt and store all parameters in a temporary dictionary
     # Temporary dictionary format: {"instance_name_parameter_name": "parameter_value"}, e.g. {"NM7_l": "805n"}
     temp_params = {}
-    with open(os.path.join(args.param_file), "r", encoding="utf-8") as f: 
+    with open(args.param_file, "r") as f: # eg. ./case1_extractcdfVal_0.txt
         for line in f:
             line = line.strip()
             if not line:
@@ -530,13 +527,13 @@ def parse_hebo_params(param_df: pd.DataFrame) -> Dict[str, str]:
             logging.warning(f"unkonwn param type：{param_type}，skip")
     return param_dict
 
-def write_param_file(param_dict: Dict[str, str], output_path: str,args: argparse.Namespace) -> None:
+def write_param_file(param_dict: Dict[str, str], output_path: str,args) -> None:
     """
     基于赛题初始参数模板，写入HEBO优化后的参数，生成临时参数文件
     输入：param_dict - 解析后的赛题参数，output_path - 临时参数文件路径
     """
     # 读取初始参数文件模板（保留非优化参数，仅替换优化变量）
-    with open(args.param_file, "r", encoding="utf-8") as f:
+    with open(args.param_file, "r") as f:
         base_lines = f.readlines()
 
     # 替换优化变量的值，保留其他参数（如固定偏置）
@@ -980,33 +977,22 @@ def load_and_save_best_results(all_result_y_path: str, all_result_x_path: str, a
 
         feasible_points = y[feasible_mask][:, :2]
 
-        dom_matrix = Dominator().calc_domination_matrix(feasible_points, None) # eg.use to find pareto front,value eg. [[ 0, -1,  1],
+        dom_matrix = Dominator().calc_domination_matrix(feasible_points, None)
         is_optimal = (dom_matrix >= 0).all(axis=1)
         if not is_optimal.any():
             logger.warning("No Pareto-optimal point identified among feasible points.")
             return False
 
-        pareto_pts = feasible_points[is_optimal] # eg. shape (m,2) type: np.ndarray
-        #从pareto_pte计算ugb分数和area分数并根据总分数来得到最佳点，
-        # ugb_score = min((scores['UGB'] / args.ugb_base * 15.0), 15.0)， self.area_score = min((args.area_base / scores['Total_Area'] * 25.0), 25.0)
-        ugb_scores = np.minimum(( -pareto_pts[:,0] / args.ugb_base * 15.0), 15.0)
-        area_scores = np.minimum(( args.area_base / pareto_pts[:,1] * 25.0), 25.0)
-        total_scores = ugb_scores + area_scores
-        # 找到总分数最高的点
-        best_index = np.argmax(total_scores)
-        best_pareto_point = pareto_pts[best_index] # eg. shape (2,) type: np.ndarray
-
+        pareto_pts = feasible_points[is_optimal]
         # choose one best by the same heuristic used earlier: min obj1 then min obj2
-        min_obj1 = best_pareto_point[0]
-        min_obj2 = best_pareto_point[1]
+        min_obj1 = pareto_pts[:, 0].min()
+        min_obj2 = pareto_pts[:, 1].min()
         # 当UGB接近90000000且Area接近7000时,I_OPA接近2将args.break_iter设为True
-        convergence = ((y_df.iloc[:,0]<args.convergence_value[0]) & 
+        convergence = ((y_df.iloc[:,4]<0) & 
+            (y_df.iloc[:,0]<args.convergence_value[0]) & 
             (y_df.iloc[:,1]<args.convergence_value[1]) & 
             (y_df.iloc[:,5]>args.convergence_value[5]))
-        convergence_2 = (y_df.iloc[:,4]<0) 
         if convergence.all():
-            args.break_iter = True
-        elif convergence_2.all():
             args.break_iter = True
         # map back to original index in y/x
         feasible_indices = np.where(feasible_mask)[0]
@@ -1023,7 +1009,7 @@ def load_and_save_best_results(all_result_y_path: str, all_result_x_path: str, a
             # fallback to first optimal feasible index
             match_idx = int(optimal_feasible_indices[0])
 
-        best_params_series = x.iloc[match_idx] # eg. NM7_m, NM7_l, NM7_fw, ...
+        best_params_series = x.iloc[match_idx]
         best_result_series = y[match_idx] # eg. UGB, Area, PM, GM, DCGain, IOPA
         # 将best_result_series转化为原来的数值形式
         
@@ -1042,8 +1028,8 @@ def load_and_save_best_results(all_result_y_path: str, all_result_x_path: str, a
                 f.write(f"{key}: {value}\n")
         logger.info(f"Saved best results (row={match_idx}) to {args.best_result_file}")
         # parse_hebo_params expects a one-row DataFrame
-        best_params_dict = parse_hebo_params(best_params_series.to_frame().T) # EG. {"NM7_m": "10", "NM7_l": "0.8", "NM7_fw": "2.5", ...}
-         
+        best_params_dict = parse_hebo_params(best_params_series.to_frame().T)
+         # eg. best_param.txt -> best_param_param.txt
         write_param_file(best_params_dict, args.best_param_file,args)
         logger.info(f"Saved best parameters (row={match_idx}) to {args.best_param_file}")
         return True
@@ -1077,7 +1063,7 @@ def run_muti_bo(args: argparse.Namespace):
         logger.info(f"Extracted {len(initial_params_num)} instances for optimization.")
 
         # 2. 构建设计空间
-        design_space = build_design_space(initial_params_num) # 
+        design_space = build_design_space(initial_params_num)
         if not design_space.paras:
             logger.error("Design space construction failed or is empty.")
             return

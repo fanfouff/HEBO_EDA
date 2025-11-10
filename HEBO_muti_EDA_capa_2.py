@@ -324,7 +324,7 @@ def parse_arguments():
 
     # Optional parameters
     
-    parser.add_argument('--process', type=int, default=1,
+    parser.add_argument('--process', type=int, default=9,
                         help='Number of process') 
     parser.add_argument('--verbose', action='store_true',
                        help='Enable verbose output for debugging')
@@ -665,19 +665,13 @@ def evaluate_single_point(task_id,param_dataframe ,args:argparse.Namespace, stat
     if param_dataframe is None or param_dataframe.empty:
         logger.error(f"Empty parameter DataFrame received by evaluate_single_point (task_id={task_id}). Returning penalties.")
         hebo_penalties = [1, 1e10, 1e3, 1e3, 1e3, 1e3]
-        log_data = {
-            "index": -1,
-            "UGB": 0.0, "total_area": 1e10, "Phase_Margin": 0.0, "Gain_Margin": 0.0, "Gain_db": 0.0, "I_OPA": 1e6,
-            "params": {},
-            "hebo_results": hebo_penalties,
-            "error": "empty_param_dataframe"
-        }
+        
         # Report back via status_queue so the parent process can collect results
         try:
             status_queue.put((task_id, "ERROR", f"{hebo_penalties}"))
         except Exception:
             pass
-        return hebo_penalties, log_data
+        return hebo_penalties
     # 使每一个task打开对应的SimulatePlatform实例
     # copy_args = copy.deepcopy(args)+task_id 
     index = param_dataframe.index[0] # eg.
@@ -876,6 +870,25 @@ def evaluate_multiple_points(param_df: pd.DataFrame, origin_args: argparse.Names
     
     # 5. 取回所有值返回np数组
     return np.array(hebo_results_list)
+    
+    # --- 修正结束 ---
+
+    # --- 以下是需要被替换的旧代码 ---
+    # results = []
+    # while not status_queue.empty():
+    #     item = status_queue.get()  # 一次读取完整元组
+    #     if len(item) != 3:
+    #         logger.warning(f"Invalid queue item format: {item}")
+    #         continue
+    #     task_id, status, result_str = item
+    #     # 解析结果字符串（假设 result_str 是可序列化的）
+    #     try:
+    #         result = eval(result_str)  # 或使用 json 解析更安全
+    #         results.append(result)
+    #     except Exception as e:
+    #         logger.error(f"Failed to parse result: {result_str}, error: {e}")
+    # return np.array(results)
+    # --- 旧代码结束 ---
 def filter_abnormal_values(x_df: pd.DataFrame, y_array: np.ndarray, threshold: float = 1e9) -> Tuple[pd.DataFrame, np.ndarray]:
     """过滤超阈值的异常值（替代原inf过滤）"""
     # 针对目标和约束列，判断是否超过阈值（惩罚值特征）
@@ -1120,7 +1133,7 @@ def run_muti_bo(args: argparse.Namespace):
        # init_y_hebo = obj(init_x, args) # eg. columns: ["UGB","Area","PM","GM","DCGain","IOPA"], rows: samples, shape: (1, 6)
         # 5b. 评估初始采样点
         init_x_warm = opt.suggest(n_suggestions=n_init - 1) # eg. shape: (n_init, num_vars),type: pd.DataFrame
-        # 分批处理初始点使每批9个task
+        # 分批处理初始点使每批args.process个task
         NUM_AVATIVA_TASKS = args.process # eg. 9个task并行
         init_x_all = pd.concat([init_x, init_x_warm],ignore_index=True)
         init_x_batches = pd.DataFrame()
@@ -1164,7 +1177,7 @@ def run_muti_bo(args: argparse.Namespace):
         logger.info(f"Iterations: {num_iterations}, Suggestions per iteration: {suggestions_per_iter}")
         logger.info(f"Total simulations to run: {n_init + num_iterations * suggestions_per_iter}")
 
-        start_time = time.time()
+        start_time = time.time() 
 
         # 7. 运行 BO 智能循环
         for i in range(num_iterations):
