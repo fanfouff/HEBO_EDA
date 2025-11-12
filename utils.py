@@ -226,11 +226,11 @@ def read_parameters(file_name, dummy_devices: List[str] = None) -> Dict[str, Par
         lines = param_file.readlines()
         for line in lines:
             fields = line.strip().replace('"', '').replace(" ", "").split(',')
-            save_file_path = "~/Desktop/param_opti.txt"
-            save_file_path_1 = os.path.expanduser(save_file_path)
-            with open(save_file_path_1, 'w') as f:
-                f.write(f"change_qian:{line}")
-                f.write("\n\n")
+            # save_file_path = "~/Desktop/param_opti.txt"
+            # save_file_path_1 = os.path.expanduser(save_file_path)
+            # with open(save_file_path_1, 'w') as f:
+            #     f.write(f"change_qian:{line}")
+            #     f.write("\n\n")
            # print(f"{fields}")
             if fields[0] == "parameter":
                 name = fields[1]

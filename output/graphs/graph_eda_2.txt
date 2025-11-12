@@ -1,0 +1,191 @@
+Instance: PM26
+PM26 Drain connect,net3
+PM26 Gate connect,VOUTP
+PM26 Source connect,net21
+PM26 Body connect,AVDD
+Instance: PM13
+PM13 Drain connect,net21
+PM13 Gate connect,VB1
+PM13 Source connect,AVDD
+PM13 Body connect,AVDD
+Instance: PM9
+PM9 Drain connect,VOUTP
+PM9 Gate connect,VB
+PM9 Source connect,net5
+PM9 Body connect,AVDD
+Instance: NM14
+NM14 Drain connect,CMFB
+NM14 Body connect,AVSS
+NM14 Gate connect,VB3
+NM14 Source connect,net19
+Instance: NM11
+NM11 Drain connect,IREF
+NM11 Body connect,AVSS
+NM11 Gate connect,ENN
+NM11 Source connect,AVSS
+Instance: C0
+C0 Body connect,VOUTN
+C0 Body connect,net6
+Instance: PM23
+PM23 Drain connect,net13
+PM23 Gate connect,VCM
+PM23 Source connect,net21
+PM23 Body connect,AVDD
+Instance: PM18
+PM18 Drain connect,net12
+PM18 Gate connect,VB1
+PM18 Source connect,AVDD
+PM18 Body connect,AVDD
+Instance: C1
+C1 Body connect,VOUTP
+C1 Body connect,net9
+Instance: PM24
+PM24 Drain connect,net3
+PM24 Gate connect,VOUTN
+PM24 Source connect,net21
+PM24 Body connect,AVDD
+Instance: NM10
+NM10 Drain connect,VB3
+NM10 Body connect,AVSS
+NM10 Gate connect,VB3
+NM10 Source connect,AVSS
+Instance: NM6
+NM6 Drain connect,VOUTP
+NM6 Body connect,AVSS
+NM6 Gate connect,net8
+NM6 Source connect,AVSS
+Instance: NM5
+NM5 Drain connect,VOUTN
+NM5 Body connect,AVSS
+NM5 Gate connect,net14
+NM5 Source connect,AVSS
+Instance: PM7
+PM7 Drain connect,VOUTN
+PM7 Gate connect,VB
+PM7 Source connect,net1
+PM7 Body connect,AVDD
+Instance: NM7
+NM7 Drain connect,IREF
+NM7 Body connect,AVSS
+NM7 Gate connect,IREF
+NM7 Source connect,AVSS
+Instance: NM1
+NM1 Drain connect,net9
+NM1 Body connect,AVSS
+NM1 Gate connect,CMFB
+NM1 Source connect,AVSS
+Instance: PM1
+PM1 Drain connect,net14
+PM1 Gate connect,VB2
+PM1 Source connect,net13
+PM1 Body connect,AVDD
+Instance: PM17
+PM17 Drain connect,net11
+PM17 Gate connect,VB1
+PM17 Source connect,AVDD
+PM17 Body connect,AVDD
+Instance: PM3
+PM3 Drain connect,net13
+PM3 Gate connect,VINN
+PM3 Source connect,net12
+PM3 Body connect,AVDD
+Instance: PM21
+PM21 Drain connect,VB1
+PM21 Gate connect,EN
+PM21 Source connect,AVDD
+PM21 Body connect,AVDD
+Instance: PM16
+PM16 Drain connect,VB1
+PM16 Gate connect,VB
+PM16 Source connect,net11
+PM16 Body connect,AVDD
+Instance: NM12
+NM12 Drain connect,ENN
+NM12 Body connect,AVSS
+NM12 Gate connect,EN
+NM12 Source connect,AVSS
+Instance: PM25
+PM25 Drain connect,CMFB
+PM25 Gate connect,VB2
+PM25 Source connect,net3
+PM25 Body connect,AVDD
+Instance: NM4
+NM4 Drain connect,net8
+NM4 Body connect,AVSS
+NM4 Gate connect,VB3
+NM4 Source connect,net9
+Instance: NM0
+NM0 Drain connect,net6
+NM0 Body connect,AVSS
+NM0 Gate connect,CMFB
+NM0 Source connect,AVSS
+Instance: PM22
+PM22 Drain connect,ENN
+PM22 Gate connect,EN
+PM22 Source connect,AVDD
+PM22 Body connect,AVDD
+Instance: PM4
+PM4 Drain connect,net1
+PM4 Gate connect,VB1
+PM4 Source connect,AVDD
+PM4 Body connect,AVDD
+Instance: PM2
+PM2 Drain connect,net2
+PM2 Gate connect,VINP
+PM2 Source connect,net12
+PM2 Body connect,AVDD
+Instance: NM13
+NM13 Drain connect,net19
+NM13 Body connect,AVSS
+NM13 Gate connect,CMFB
+NM13 Source connect,AVSS
+Instance: PM8
+PM8 Drain connect,VB2
+PM8 Gate connect,VB2
+PM8 Source connect,VB1
+PM8 Body connect,AVDD
+Instance: PM20
+PM20 Drain connect,net10
+PM20 Gate connect,VB1
+PM20 Source connect,AVDD
+PM20 Body connect,AVDD
+Instance: PM0
+PM0 Drain connect,net8
+PM0 Gate connect,VB2
+PM0 Source connect,net2
+PM0 Body connect,AVDD
+Instance: PM5
+PM5 Drain connect,net5
+PM5 Gate connect,VB1
+PM5 Source connect,AVDD
+PM5 Body connect,AVDD
+Instance: NM3
+NM3 Drain connect,net14
+NM3 Body connect,AVSS
+NM3 Gate connect,VB3
+NM3 Source connect,net6
+Instance: PM15
+PM15 Drain connect,net2
+PM15 Gate connect,VCM
+PM15 Source connect,net21
+PM15 Body connect,AVDD
+Instance: NM8
+NM8 Drain connect,VB
+NM8 Body connect,AVSS
+NM8 Gate connect,IREF
+NM8 Source connect,AVSS
+Instance: PM12
+PM12 Drain connect,VB
+PM12 Gate connect,VB
+PM12 Source connect,AVDD
+PM12 Body connect,AVDD
+Instance: NM9
+NM9 Drain connect,VB2
+NM9 Body connect,AVSS
+NM9 Gate connect,IREF
+NM9 Source connect,AVSS
+Instance: PM19
+PM19 Drain connect,VB3
+PM19 Gate connect,VB
+PM19 Source connect,net10
+PM19 Body connect,AVDD
