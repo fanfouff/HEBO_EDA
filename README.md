@@ -1,122 +1,130 @@
-这是一个基于您提供的Python脚本生成的项目自述文件（README），旨在说明这个模拟电路尺寸优化工具的功能和使用流程。
-
------
-
-# 模拟电路尺寸自动优化框架
+# 模拟电路自动尺寸优化设计工具 (Analog Circuit Auto-Sizing Tool)
 
 ## 1\. 项目简介
 
-本项目是一个用于模拟电路（如运算放大器 OPA）器件尺寸参数的自动化优化框架。
+本项目是针对 **“2025中国研究生创“芯”大赛·EDA精英挑战赛——赛题六：模拟电路自动尺寸优化设计”** 开发的自动化设计工具。
 
-它基于 Python，结合了黑盒优化库 **HEBO** (Bayesian Optimization) 和 **PyAether** (EDA 平台封装接口)，以实现多目标、带约束的电路性能优化。
+该工具基于 **PyAether** 全定制设计平台生态，集成了 **HEBO (Heteroscedastic Evolutionary Bayesian Optimisation)** 算法，并结合了深度的电路设计先验知识（Expert Strategy）与神经网络（Neural Networks），旨在解决高性能全差分运算放大器（如折叠式共源共栅、套筒式等）的自动尺寸优化问题。
 
-该框架的核心流程包括：自动提取电路拓扑、识别对称结构（如电流镜）以缩减参数空间、以及运行贝叶斯优化循环来寻找帕累托最优解。
+### 核心优势
 
-## 2\. 主要功能
+  * **混合贪婪策略 (Hybrid Greedy Strategy)**：融合了规则修正、贝叶斯优化与神经网络预测，兼顾全局探索与局部冲刺。
+  * **自适应预热 (Adaptive Warm-up)**：摒弃随机初始化，采用基于物理规律的“医疗诊断式”预热，快速修复电路稳定性（PM/GM）并建立高增益种子。
+  * **动态两阶段优化**：
+      * **攀登阶段 (Climbing)**：当增益不足时，利用电路策略强行突破物理瓶颈。
+      * **冲刺阶段 (Sprinting)**：当增益达标后，利用神经网络贪婪搜索极致性能。
+  * **鲁棒性设计**：支持全局超时中断、自动端口识别（Auto I/O Detection）、异常值过滤及保底结果保存。
 
-  * **电路拓扑提取** (`get_graph.py`): 自动从 EDA 数据库 (PyAether) 中提取电路的实例和引脚连接关系 (G, D, S, B)，并保存为文本文件。
-  * **参数空间缩减** (`param_reduce.py`): 自动解析拓扑文件，识别电流镜等对称结构，并将对称器件的参数进行绑定，以有效减少优化变量的数量。
-  * **多目标优化** (`HEBO_EDA.py`):
-      * 使用 HEBO 库进行高效的贝叶斯优化。
-      * 支持**多目标**定义（例如：最大化 `UGB`、最小化 `Area`）。
-      * 支持**约束条件**定义（例如：`Phase_Margin >= 50`, `Gain_Margin <= -10`, `DCGain >= 80`, `IOPA <= 3.0`）。
-  * **EDA 平台接口** (`optimization.py`):
-      * 封装了 `SimulatePlatform` 类，用于与 PyAether 交互。
-      * 实现了参数设置、调用仿真器运行、以及自动解析仿真结果（如 UGB, PM, GM 等）的完整流程。
-  * **灵活的配置** (`config.py`): 通过配置文件管理所有输入和输出路径。
+-----
 
-## 3\. 项目文件结构
+## 2\. 环境依赖
 
-```
+本项目运行于 Linux 环境，依赖以下库及工具：
+
+  * **Python 3.x**
+  * **PyAether** (华大九天 Aether 平台内置接口)
+  * **HEBO** (已包含在 `HEBO/` 目录下)
+  * **Scikit-learn** (用于 MLPRegressor)
+  * **Pandas, Numpy**
+  * **Joblib** (用于并行计算)
+
+-----
+
+## 3\. 项目结构
+
+```text
 .
-├── HEBO_EDA.py             # 优化的主脚本，负责HEBO优化循环
-├── optimization.py         # 封装了SimulatePlatform类，用于调用EDA工具进行仿真和评估
-├── get_graph.py            # 步骤一：用于从EDA数据库提取电路拓扑
-├── param_reduce.py         # 步骤二：用于分析拓扑，识别电流镜，缩减参数
-├── config.py               # 配置文件，定义所有文件和目录路径
-├── counter.py              # 计数器工具，用于生成唯一的运行ID
-├── case1_extractcdfVal_0.txt # [输入] 基础参数文件模板
-└── output/                 # [输出] 存放所有生成的结果
-    ├── graphs/
-    │   ├── graph_eda.txt     # 拓扑连接关系
-    │   └── instances.txt   # 实例列表
-    ├── reduced/
-    │   ├── reduced_instances.txt # 缩减后的实例列表
-    │   └── mirror_pairs.txt    # 识别出的电流镜对
-    ├── results/
-    │   └── hebo_pareto_results.csv # 最终的帕累托最优解
-    └── temp/
-        ├── run_counter.txt   # 运行次数计数器
-        ├── results_X.csv     # 每次迭代的性能指标
-        └── params_X.csv      # 每次迭代的参数
+├── optimization.py          # 针对 Case 1 (如折叠式)/case2 的主优化程序
+├── utils.py                 # 通用工具模块 (仿真接口、进程监控、参数读写)
+├── HEBO/                    # HEBO 贝叶斯优化库核心代码
+├── output/                  # 输出目录 (自动生成)
+    ├── graphs/              # 解析后的电路图数据
+    ├── reduced/             # 参数缩减后的列表 (去除了镜像管等)
+    ├── results_muti/        # 优化过程中的详细结果 csv
+    └── temp_muti/           # 临时仿真文件及日志
+
 ```
 
-## 4\. 使用流程
+-----
 
-### 步骤 0：环境准备
+## 4\. 核心算法逻辑
 
-1.  确保 `pyAether` 等 EDA 工具的 Python API 环境已正确配置。
-2.  安装所需的 Python 依赖库：
-    ```bash
-    pip install numpy pandas joblib pymoo hebo_optimizer
-    ```
-3.  确保 `case1_extractcdfVal_0.txt` 文件存在，并包含电路的完整初始参数。
-4.  检查 `config.py` 中的 `OUTPUT_DIR["base"]` 路径是否正确指向 `case1_extractcdfVal_0.txt`。
+本工具采用 **多策略混合并行优化** 框架，主要流程如下：
 
-### 步骤 1：提取电路拓扑
+### 4.1. 图解析与参数缩减
 
-运行 `get_graph.py` 脚本。此脚本将连接 EDA 工具，打开指定的设计（在脚本中硬编码为 `lib="2025_EDA_case1", cell="OPA"`），并提取所有实例的连接信息。
+  * 通过 `GraphData` 类解析网表，自动识别 **输入对 (Input Pair)**、**尾电流 (Tail Current)**、**输出负载 (Output Load)** 和 **补偿网络 (Compensation)**。
+  * 通过正则匹配 (`auto_detect_io_nets`) 自动处理不同 Case 的端口命名差异。
+  * 剔除电流镜镜像管，显著降低优化维度。
+
+### 4.2. 自适应预热 (Iterative Adaptive Warm-up)
+
+在进入正式优化前，运行多轮预热 Batch，每轮基于当前最佳点进行微调：
+
+  * **策略 1 (UGB Balance)**：同步缩放电流与负载，确保起振。
+  * **策略 2 (Aggressive Gain)**：增加 L 以提升增益。
+  * **策略 3 (Extreme Gain - Low Current)**：**[核心]** 强制降低尾电流并大幅增加 L，以突破 80dB 增益瓶颈。
+  * **策略 4 (Stability - Low gm)**：降低输入跨导，解决 GM/PM 违例。
+  * **策略 5 (Boost PM - Large Cap)**：增大补偿电容，修复相位裕度。
+
+### 4.3. 动态混合 BO 循环
+
+主循环根据当前最优解的状态，动态分配采样配额给三种生成器：
+
+1.  **Strategy (经验策略)**：负责物理层面的“治病”（修约束）和“突破”（提增益）。
+2.  **BO (HEBO)**：负责在可行域内进行全局平衡和微调。
+3.  **NN (神经网络)**：负责在高质量数据基础上进行贪婪预测。
+
+**状态机逻辑**：
+
+  * **Gain \< 50dB** $\rightarrow$ **攀登模式**：重用 Strategy (60%)，压制 NN (0%)，强行寻找高阻抗工作点。
+  * **Gain ≥ 50dB** $\rightarrow$ **冲刺模式**：重用 NN (50%)，利用 MLP 模型拟合高增益区域，全速冲刺。
+
+-----
+
+## 5\. 快速开始
+
+### 运行优化
+
+使用提供的 Python 脚本即可启动优化。建议通过 Shell 脚本传入参数。
+
+**针对 Case 1/case2 运行:**
 
 ```bash
-python get_graph.py
+pythone optimization.py \
+  --ae_lib "2025_Competition_lib_name" \
+  --ae_cell "OPA_Case1" \
+  --ae_view "schematic" \
+  --mde_cell "OPA_LoopGain_TB" \
+  --mde_view "spectre_state" \
+  --param_file "case1_initial.txt" \
+  --init_num 40 \
+  --iter 200 \
+  --process 9 \
+  --best_result_file "results/case1_best.txt"
 ```
 
-  * **输出**: `output/graphs/graph_eda.txt` 和 `output/graphs/instances.txt`。
+### 参数说明
 
-### 步骤 2：缩减参数空间
+  * `--init_num`: 预热阶段采样的点数（建议 40-70）。
+  * `--iter`: BO 主循环的迭代次数（建议 100-200）。
+  * `--process`: 并行仿真进程数（**强烈建议设为 3 的倍数**，如 9，以配合混合策略分配）。
+  * `--convergence_value`: 收敛目标阈值 [UGB, Area, PM, GM, Gain, IOPA]。
 
-运行 `param_reduce.py` 脚本。此脚本会读取上一步生成的 `graph_eda.txt`，分析连接关系，自动识别电流镜。
+-----
 
-```bash
-python param_reduce.py
-```
+## 6\. 输出结果
 
-  * **输出**: `output/reduced/reduced_instances.txt` 和 `output/reduced/mirror_pairs.txt`。
-  * `HEBO_EDA.py` 会读取这些文件，以确保在优化时对电流镜的参考管和镜像管使用相同的参数值。
+优化结束后，工具会在指定路径生成：
 
-### 步骤 3：执行自动优化
+1.  **`best_results.txt`**: 包含最优解的详细性能指标（Score, UGB, PM, GM, Gain, IOPA）。
+2.  **`best_params.txt`**: 最优解对应的电路参数文件，可直接用于反标回电路图。
+3.  **`run_log_xxx.txt`**: 完整的运行日志，包含每一轮的策略选择和仿真结果。
 
-运行 `HEBO_EDA.py` 脚本，启动贝叶斯优化流程。
+-----
 
-```bash
-python HEBO_EDA.py
-```
+## 7\. 注意事项
 
-  * 脚本将首先进行 `n_init` 次（默认为1次）随机采样作为热启动。
-  * 然后，它将进入 `num_iterations` 次（默认为10次）的贝叶斯优化迭代。
-  * 在每次迭代中，HEBO 会建议新的参数点，脚本会：
-    1.  调用 `evaluate_single_point` 函数。
-    2.  生成临时的参数文件。
-    3.  实例化 `SimulatePlatform` 并调用 `evaluate()` 来运行仿真。
-    4.  收集仿真结果 (UGB, PM, Area 等)。
-    5.  计算目标和约束值，并反馈给 HEBO。
-  * 所有中间参数和结果都保存在 `output/temp/` 目录中。
-
-### 步骤 4：查看结果
-
-优化循环完成后，脚本会计算所有满足约束的解的帕累托前沿（Pareto front），并将其保存。
-
-  * **最终结果**: `output/results/hebo_pareto_results.csv`。
-  * 此 CSV 文件包含了所有最优解的参数配置及其对应的性能指标（`obj_neg_UGB`, `obj_Area` 等）。
-
-## 5\. 关键配置说明
-
-如需调整优化设置，请修改 `HEBO_EDA.py`：
-
-  * **搜索空间**: `build_design_space` 函数中定义了每个参数（如 `m`, `l`, `fw`）的搜索上界 (`ub`) 和下界 (`lb`)。
-  * **目标与约束**: `evaluate_single_point` 函数的末尾定义了优化目标和约束。
-      * `obj1 = -ugb` (目标1：最小化负UGB，即最大化UGB)
-      * `obj2 = area` (目标2：最小化面积)
-      * `c1 = 50.0 - pm` (约束1：`50 - PM <= 0`，即 `PM >= 50`)
-      * ... (其他约束)
-  * **优化迭代次数**: `main()` 函数中的 `n_init`, `num_iterations`, 和 `suggestions_per_iter` 控制了总的仿真评估次数。
+  * **全局限时**：代码内置了 2 小时（7200秒）的全局超时保护。超时后会自动停止并保存当前最佳结果。
+  * **保底机制**：如果预热结束时未找到正增益点，程序会强制保存一个相对最好的结果，确保流程不中断。
+  * **评分标准**：总分 = 性能分 (UGB+Area) + 约束满足分 (每项+10) - 负增益惩罚(未满足-10)。

@@ -37,36 +37,47 @@ from sklearn.neural_network import MLPRegressor
 from sklearn.preprocessing import StandardScaler
 from scipy.optimize import minimize
 # <<< 修改：增强版评分函数 (包含约束得分)
+# <<< 修改：增强版评分函数 (包含约束得分 + 负增益惩罚)
 def _calculate_total_score(ugb: np.ndarray, area: np.ndarray, constraints: np.ndarray, args: argparse.Namespace) -> np.ndarray:
     """
-    计算总分 = 性能分 (UGB+Area) + 约束分 (满足一项+10)
+    计算总分 = 性能分 (UGB+Area) + 约束分 (满足一项+10) - 负增益惩罚 (Gain<0 扣10分)
     输入:
-        ugb: 真实 UGB 值
-        area: 真实 Area 值
-        constraints: 形状为 (N, 4) 的数组，对应 [PM_const, GM_const, Gain_const, IOPA_const]
-                     HEBO定义中，值 <= 0 表示满足约束
+        ugb: (N,) 
+        area: (N,)
+        constraints: (N, 4) [PM, GM, Gain, IOPA]
     """
+    # 1. 确保输入是 Numpy 数组
     ugb = np.atleast_1d(ugb)
     area = np.atleast_1d(area)
     constraints = np.atleast_2d(constraints)
 
-    # 1. 基础性能分 (满分 40)
-    # ugb_score: max 15, area_score: max 25
+    # 2. 基础性能分 (满分 40)
     ugb_scores = np.minimum((ugb / args.ugb_base * 15.0), 15.0)
     area_scores = np.minimum((args.area_base / area * 25.0), 25.0)
     
     # 处理无效值
     area_scores[area <= 0] = 0.0
-    ugb_scores[ugb <= 0] = 0.0 # 假设UGB必须为正
+    # ugb_scores[ugb <= 0] = 0.0 
     
+    # base_score 形状为 (N,)
     base_score = ugb_scores + area_scores
     
-    # 2. 约束分 (满分 40)
-    # 对每一列约束，如果 <= 0 (满足)，则加 10 分
-    # astype(float) 将 True 转为 1.0, False 转为 0.0
-    constraint_scores = (constraints <= 0).astype(float).sum(axis=1) * 10.0
+    # 3. 约束分 (满分 40)
+    # constraints <= 0 得到 (N, 4) 的布尔矩阵
+    # .sum(axis=1) 将其压缩为 (N,) 的向量，表示每个样本满足了几个约束
+    constraint_count = (constraints <= 0).astype(float).sum(axis=1)
+    constraint_scores = constraint_count * 10.0
+
+    # 4. 负增益惩罚 (Gain < 0 扣 10 分)
+    # 逻辑: Gain_const (c3) = 80 - Real_Gain
+    #       Real_Gain < 0  =>  80 - c3 < 0  =>  c3 > 80
+    # constraints[:, 2] 对应 Gain_const
+    gain_consts = constraints[:, 2]
+    negative_gain_penalty = (gain_consts > 80.0).astype(float) * 10.0
     
-    total_scores = base_score + constraint_scores
+    # 5. 计算总分 (N,)
+    total_scores = base_score + constraint_scores - negative_gain_penalty
+    
     return total_scores
 class GainBooster:
     """
@@ -139,7 +150,7 @@ OUTPUT_MUTI_DIR = {
     "reduce": os.path.join(BASE_DIR, "output/reduced"),
     "results": os.path.join(BASE_DIR, "output/results_muti"),
     "temp": os.path.join(BASE_DIR, "output/temp_muti"),
-    "base": os.path.join(BASE_DIR, "case2_extractcdfVal_0.txt") # eg. ./case2_extractcdfVal_0.txt
+    "base": os.path.join(BASE_DIR, "case1_extractcdfVal_0.txt") # eg. ./case1_extractcdfVal_0.txt
 }
 
 # ==============================================================================
@@ -148,51 +159,38 @@ OUTPUT_MUTI_DIR = {
 
 class GraphData:
     """
-    修改后的类：
-    1. 读取 graph_eda.txt 文件。
+    修改后的类 (增强版)：
+    1. 自动模糊匹配端口名 (支持 VINP/N, VIN+/-, INP/N, IN+/- 等多种格式)。
     2. 解析网表，构建图 (nodes, edges)。
-    3. 创建节点特征 (x)。
-    4. 自动识别影响UGB和Gain的关键器件：
-        - Input_Pair (UGB, Gain)
-        - Tail_Current (UGB)
-        - Output_Load_Stack (Gain) <-- 逻辑强化
-        - Compensation_Caps (UGB, PM) <-- 新增
-    5. 新增 get_optimization_targets() 按要求返回关键器件列表和总数。
+    3. 识别关键器件。
     """
     def __init__(self, graph_eda_path: str):
         self.graph_eda_path = graph_eda_path
         
-        # 存储解析后的网表信息
-        # self.instances: Dict[str, Dict[str, str]] = {}
-        # self.nets: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
-        
-        # <<< 更改：使用更健壮的结构
-        self.instances: Dict[str, Dict[str, str]] = defaultdict(dict) # 器件 -> {引脚 -> 节点}
-        self.nets: Dict[str, List[Tuple[str, str]]] = defaultdict(list) # 节点 -> [(器件, 引脚)]
+        self.instances: Dict[str, Dict[str, str]] = defaultdict(dict) 
+        self.nets: Dict[str, List[Tuple[str, str]]] = defaultdict(list) 
 
-        # 图数据
         self.node_names: List[str] = []
         self.node_to_index: Dict[str, int] = {}
         self.edge_index: torch.Tensor = None
         self.x: torch.Tensor = None
 
-        # 关键节点
         self.critical_nodes: Dict[str, List[str]] = {} 
 
-        # 定义VOUT和VSS/VDD，用于逻辑判断
-        self.output_nets = {'VOUTP', 'VOUTN'}
-        self.input_nets = {'VINP', 'VINN'}
-        # <<< 更改：定义全局/电源节点，用于识别“内部节点”
-        self.global_nets = {'VOUTP', 'VOUTN', 'VINP', 'VINN', 'VDD', 'AVSS', 'vcm', 'vbp', 'vbn'} # 您可以根据需要添加更多
+        # 初始化为空，稍后自动检测
+        self.output_nets = set()
+        self.input_nets = set()
+        
+        # 定义全局/电源节点
+        self.global_nets = {'VDD', 'AVDD', 'VSS', 'AVSS', 'GND', 'AGND', 'VCM', 'VBP', 'VBN', 'VB1', 'VB2', 'VB3', 'IREF', 'IBIAS'} 
 
-        # 执行解析和构建
+        # 执行流程
         self.load_graph_from_eda()
+        self.auto_detect_io_nets() # <--- 新增：自动识别端口
         self.identify_critical_nodes()
 
     def load_graph_from_eda(self):
-        """
-        解析 graph_eda.txt 文件，构建节点、边，并创建 PyTorch 格式的图数据。
-        """
+        """解析 graph_eda.txt 文件"""
         node_set: Set[str] = set()
         edge_list: List[Tuple[str, str]] = []
         current_inst: str = None
@@ -203,48 +201,27 @@ class GraphData:
             with open(self.graph_eda_path, 'r', encoding='utf-8') as f:
                 for line in f:
                     line = line.strip()
-                    if not line:
-                        continue
+                    if not line: continue
                     if line.startswith('Instance:'):
                         current_inst = line.split(':')[1].strip()
-                        if current_inst:
-                            node_set.add(current_inst)
-                            # self.instances[current_inst] = {} # 已由defaultdict处理
+                        if current_inst: node_set.add(current_inst)
                         continue
                     
-                    # <<< 更改：使用更健壮的解析
-                    if current_inst and ' connect,' in line:
-                        # 匹配 "PM0 Gate connect,VINP"
-                        match = re.match(r'(\S+)\s+(\w+)\s+connect,(\S+)', line)
-                        if match:
-                            inst_name, pin_name, net_name = match.groups()
-                            
-                            # 确保是当前实例 (虽然`graph_eda.txt`格式固定, 这样做更安全)
-                            if inst_name == current_inst: 
-                                node_set.add(net_name)
-                                self.instances[current_inst][pin_name] = net_name
-                                self.nets[net_name].append((current_inst, pin_name))
-                                edge_list.append((current_inst, net_name))
-                        
-                        # (处理旧格式以防万一)
-                        elif 'connect,' in line: 
-                            parts = line.split('connect,')
-                            if len(parts) < 2: continue
-                            net_name = parts[1].strip()
-                            
-                            pin_match_text = parts[0].strip() # "PM0 Gate"
-                            pin_name = pin_match_text.split()[-1] # "Gate"
-                            
+                    # 匹配 "PM0 Gate connect,VINP" 或 "PM0 Gate connect,VIN+"
+                    # \S+ 可以匹配 + - 等特殊字符
+                    match = re.match(r'(\S+)\s+(\w+)\s+connect,(\S+)', line)
+                    if match and current_inst:
+                        inst_name, pin_name, net_name = match.groups()
+                        if inst_name == current_inst: 
                             node_set.add(net_name)
                             self.instances[current_inst][pin_name] = net_name
                             self.nets[net_name].append((current_inst, pin_name))
                             edge_list.append((current_inst, net_name))
-
-
             
             self.node_names = sorted(list(node_set))
             self.node_to_index = {name: i for i, name in enumerate(self.node_names)}
             num_nodes = len(self.node_names)
+            
             if num_nodes == 0:
                 print("Warning: No nodes found in graph_eda.txt.")
                 return
@@ -260,155 +237,180 @@ class GraphData:
             
             self.edge_index = torch.tensor([src_indices, dst_indices], dtype=torch.long)
             self.x = self.create_node_features(num_nodes)
-            print(f"Graph loaded: {num_nodes} nodes, {len(edge_list)} edges (x2 for undirected).")
+            print(f"Graph loaded: {num_nodes} nodes.")
 
-        except FileNotFoundError:
-            print(f"Error: graph_eda.txt not found at {self.graph_eda_path}")
         except Exception as e:
             print(f"Error parsing graph file: {e}")
 
     def create_node_features(self, num_nodes: int) -> torch.Tensor:
-        """
-        创建节点特征矩阵 (x)。
-        """
         features = []
         for node_name in self.node_names:
-            if node_name.startswith('PM'):
-                feat = [1.0, 0.0, 0.0, 0.0, 0.0]
-            elif node_name.startswith('NM'):
-                feat = [0.0, 1.0, 0.0, 0.0, 0.0]
-            elif node_name.startswith('R'):
-                feat = [0.0, 0.0, 1.0, 0.0, 0.0]
-            elif node_name.startswith('C'):
-                feat = [0.0, 0.0, 0.0, 1.0, 0.0]
-            else:
-                # 假设是 Net
-                feat = [0.0, 0.0, 0.0, 0.0, 1.0]
+            # 简单特征编码
+            if node_name.startswith('P'): feat = [1.0, 0.0, 0.0, 0.0, 0.0]
+            elif node_name.startswith('N'): feat = [0.0, 1.0, 0.0, 0.0, 0.0]
+            elif node_name.startswith('R'): feat = [0.0, 0.0, 1.0, 0.0, 0.0]
+            elif node_name.startswith('C'): feat = [0.0, 0.0, 0.0, 1.0, 0.0]
+            else: feat = [0.0, 0.0, 0.0, 0.0, 1.0] # Net
             features.append(feat)
         return torch.tensor(features, dtype=torch.float)
 
+    def auto_detect_io_nets(self):
+        """
+        新增函数：通过正则模糊匹配，自动识别输入输出端口。
+        支持: VINP/N, VIN+/-, INP/N, IN+/-, vip/vin, etc.
+        """
+        print("--- Auto Detecting I/O Nets ---")
+        
+        # 1. 定义正则表达式 (忽略大小写)
+        # 匹配输入: 包含 'IN' 且后面跟着 'P','+','N','-' 等
+        # 排除: 包含 'VSS', 'VDD', 'IND' (电感) 等干扰项
+        # 示例匹配: VINP, vin+, In_p, IN+, vip
+        in_pattern = re.compile(r'.*(?:vin|in|vip|vin)[_]?[pn\+\-].*', re.IGNORECASE)
+        
+        # 匹配输出: 包含 'OUT' 且后面跟着 'P','+','N','-' 等
+        # 示例匹配: VOUTP, vout-, Out_n, OUT+
+        out_pattern = re.compile(r'.*(?:vout|out)[_]?[pn\+\-].*', re.IGNORECASE)
+
+        potential_inputs = []
+        potential_outputs = []
+
+        for name in self.node_names:
+            # 跳过器件名，只看 Net
+            if name in self.instances: continue 
+            # 跳过已知的电源/全局 Net
+            is_global = False
+            for g in self.global_nets:
+                if g.upper() in name.upper(): 
+                    is_global = True
+                    break
+            if is_global: continue
+
+            # 匹配
+            if in_pattern.match(name):
+                potential_inputs.append(name)
+            elif out_pattern.match(name):
+                potential_outputs.append(name)
+
+        # 2. 过滤与赋值
+        if potential_inputs:
+            self.input_nets = set(potential_inputs)
+            print(f"  -> Detected Inputs: {self.input_nets}")
+        else:
+            # Fallback: 如果没找到，尝试硬编码默认值
+            print("  -> No inputs detected via regex. Using defaults.")
+            self.input_nets = {'VINP', 'VINN'}
+
+        if potential_outputs:
+            self.output_nets = set(potential_outputs)
+            print(f"  -> Detected Outputs: {self.output_nets}")
+        else:
+            print("  -> No outputs detected via regex. Using defaults.")
+            self.output_nets = {'VOUTP', 'VOUTN'}
+
     def identify_critical_nodes(self):
-        """
-        根据网表连接关系和电路先验知识，识别影响UGB和Gain的关键节点。
-        """
+        """识别关键节点"""
         print("\n--- Identifying Critical Nodes ---")
         
-        # 1. 查找输入差分对 (连接到 VINP 和 VINN)
+        # 1. Input Pair
         input_pair_insts = []
         for net_name in self.input_nets: 
             if net_name in self.nets:
                 for inst, pin in self.nets[net_name]:
-                    if pin == 'Gate':
+                    if pin == 'Gate': # 输入必须连栅极
                         input_pair_insts.append(inst)
         self.critical_nodes['Input_Pair (UGB, Gain)'] = sorted(list(set(input_pair_insts)))
-        print(f"  Input Pair (UGB, Gain): {self.critical_nodes['Input_Pair (UGB, Gain)']}")
+        print(f"  Input Pair: {self.critical_nodes['Input_Pair (UGB, Gain)']}")
 
-        # 2. 查找尾电流源 (连接到输入对的源极)
+        # 2. Tail Current
         if input_pair_insts:
             try:
                 first_inst = input_pair_insts[0]
+                # 获取输入对源极连接的 Net
                 source_net = self.instances.get(first_inst, {}).get('Source')
                 if source_net:
                     tail_insts = []
-                    for inst, pin in self.nets[source_net]:
-                        if inst not in input_pair_insts: 
-                            tail_insts.append(inst)
+                    if source_net in self.nets:
+                        for inst, pin in self.nets[source_net]:
+                            # 排除输入对本身，剩下的通常是尾电流管
+                            if inst not in input_pair_insts: 
+                                tail_insts.append(inst)
                     self.critical_nodes['Tail_Current (UGB)'] = sorted(list(set(tail_insts)))
-                    print(f"  Tail Current (UGB): {self.critical_nodes['Tail_Current (UGB)']}")
-            except Exception as e:
-                print(f"Could not identify tail current: {e}")
+                    print(f"  Tail Current: {self.critical_nodes['Tail_Current (UGB)']}")
+            except: pass
 
-        # 3. <<< 更改：查找完整的输出负载堆栈 (决定Gain)
+        # 3. Output Load Stack
         output_load_stack = set()
         intermediate_nets = set()
 
-        # 步骤 3a: 找到直接连接到 VOUTP/VOUTN 的器件 (顶层)
+        # 3a. 顶层 (直接连输出)
         for net_name in self.output_nets: 
              if net_name in self.nets:
                 for inst, pin in self.nets[net_name]:
-                    # 通常是 Drain, 但可以是任何引脚
+                    # 排除电容 (电容单独处理)
+                    if inst.startswith('C'): continue
+                    
                     output_load_stack.add(inst)
-                    # 记录其源极节点，用于下一步
                     if pin == 'Drain':
-                        source_net = self.instances[inst].get('Source')
-                        if source_net and source_net not in self.global_nets:
-                            intermediate_nets.add(source_net)
+                        s_net = self.instances[inst].get('Source')
+                        # 排除电源地
+                        is_supply = False
+                        if s_net:
+                            for g in self.global_nets:
+                                if g.upper() in s_net.upper(): is_supply = True
+                            if not is_supply:
+                                intermediate_nets.add(s_net)
 
-        # 步骤 3b: 查找连接到上述器件源极的下一级 (底层)
+        # 3b. 底层 (Cascode 下一级)
         for net_name in intermediate_nets:
             if net_name in self.nets:
                 for inst, pin in self.nets[net_name]:
-                    # 排除已经找到的顶层器件
-                    if inst not in output_load_stack:
+                    if inst not in output_load_stack and not inst.startswith('C'):
                         output_load_stack.add(inst)
                         
         self.critical_nodes['Output_Load_Stack (Gain)'] = sorted(list(output_load_stack))
-        print(f"  Output_Load_Stack (Gain): {self.critical_nodes['Output_Load_Stack (Gain)']}")
+        print(f"  Output Load: {self.critical_nodes['Output_Load_Stack (Gain)']}")
 
-
-        # 4. <<< 新增：查找补偿电容 (决定 UGB 和 PM)
+        # 4. Compensation Caps
         compensation_caps = set()
-        # 遍历所有实例 (MOS管或C)
         for inst, pins in self.instances.items():
-            if not (inst.startswith('C') or inst.startswith('P') or inst.startswith('N')):
-                continue
-
-            connected_nets = set(pins.values())
+            if not inst.startswith('C'): continue # 只找电容
             
-            # 检查是否连接到输出
+            connected_nets = set(pins.values())
+            # 规则：一端连输出，另一端连内部节点 (非电源非地)
             if connected_nets.intersection(self.output_nets):
-                # 检查是否*同时*连接到内部节点
-                internal_nets = connected_nets - self.global_nets
-                if internal_nets:
-                    # 这是一个补偿电容
+                internal_nets = connected_nets - self.output_nets
+                is_comp = False
+                for net in internal_nets:
+                    # 检查另一端是否是电源/地
+                    is_supply = False
+                    for g in self.global_nets:
+                        if g.upper() in net.upper(): is_supply = True
+                    if not is_supply:
+                        is_comp = True
+                        break
+                if is_comp:
                     compensation_caps.add(inst)
         
-        # (这种方法可能会误抓 Output_Load_Stack 中的器件,
-        #  因为它们也连到 VOUT 和内部节点 S_NM1)
-        #  我们从中排除已知的 Output_Load_Stack
-        compensation_caps = compensation_caps - output_load_stack
-        
         self.critical_nodes['Compensation_Caps (UGB, PM)'] = sorted(list(compensation_caps))
-        print(f"  Compensation_Caps (UGB, PM): {self.critical_nodes['Compensation_Caps (UGB, PM)']}")
-
+        print(f"  Comp Caps: {self.critical_nodes['Compensation_Caps (UGB, PM)']}")
         print("----------------------------------\n")
 
     def get_graph_data(self) -> Tuple[torch.Tensor, torch.Tensor]:
-        """
-        返回GNN训练所需的图数据 (边和特征)。
-        """
         return self.edge_index, self.x
 
     def get_optimization_targets(self) -> Tuple[int, List[str], List[str], List[str], List[str]]:
-        """
-        按要求返回需要优化的关键器件列表和总数。
-
-        返回:
-            Tuple[int, List[str], List[str], List[str], List[str]]: 包含：
-            - total_count (int): 需要优化的独立元件总数
-            - input_pair (List[str]): 输入对实例列表
-            - tail_current (List[str]): 尾电流实例列表
-            - output_load_stack (List[str]): 输出级实例列表
-            - compensation_caps (List[str]): 补偿电容实例列表
-        """
-        # 1. 从已识别的字典中提取列表
         input_pair = self.critical_nodes.get('Input_Pair (UGB, Gain)', [])
         tail_current = self.critical_nodes.get('Tail_Current (UGB)', [])
         output_load_stack = self.critical_nodes.get('Output_Load_Stack (Gain)', [])
         compensation_caps = self.critical_nodes.get('Compensation_Caps (UGB, PM)', [])
 
-
-        # 2. 计算总数 (使用set去重)
         all_instances = set()
         all_instances.update(input_pair)
         all_instances.update(tail_current)
         all_instances.update(output_load_stack)
         all_instances.update(compensation_caps)
         
-        total_count = len(all_instances)
-
-        # 3. 按指定格式返回
-        return total_count, input_pair, tail_current, output_load_stack, compensation_caps
+        return len(all_instances), input_pair, tail_current, output_load_stack, compensation_caps
 
 
     
@@ -635,7 +637,7 @@ def parse_arguments():
     parser.add_argument('--ae_view', required=True, help='Aether view name')
     parser.add_argument('--mde_cell', required=True, help='MDE cell name')
     parser.add_argument('--mde_view', required=True, help='MDE view name')
-    parser.add_argument('--param_file', help='Parameter file path',default= f"./case2_extractcdfVal_0.txt")
+    parser.add_argument('--param_file', help='Parameter file path',default= f"./case1_extractcdfVal_0.txt")
     parser.add_argument('--init_num',help='warm up num(never include init solve)',default=40)
     parser.add_argument('--iter', type=int, help='Number of optimization iterations',default=200)
     parser.add_argument('--init', help='Whether to initialize the optimization process',default=True, action='store_true')
@@ -647,15 +649,15 @@ def parse_arguments():
     # --- START: 修正部分 ---
     
     # 1. 确保 --output_path 只被定义一次
-    parser.add_argument('--output_path', help='Output directory path',default = f"./case2_results")
+    parser.add_argument('--output_path', help='Output directory path',default = f"./case1_results")
     
     # 2. (来自上次请求) 取消注释 --output_file 并移除 'required=True'
     parser.add_argument('--output_file', help='Output file name',default = "output.log")
 
     # --- END: 修正部分 ---
 
-    parser.add_argument('--best_param_file', help='File to save the best parameters found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], '2025_EDA_case2_best_params.txt')}")
-    parser.add_argument('--best_result_file', help='File to save the best results found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], '2025_EDA_case2_best_results.txt')}")
+    parser.add_argument('--best_param_file', help='File to save the best parameters found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], '2025_EDA_case1_best_params.txt')}")
+    parser.add_argument('--best_result_file', help='File to save the best results found',default=f"{os.path.join(OUTPUT_MUTI_DIR['results'], '2025_EDA_case1_best_results.txt')}")
 
     # Optional parameters
     
@@ -806,7 +808,7 @@ def extract_parameters(args: argparse.Namespace) -> dict:
             if inst_name:  # skip empty lines
                 reduced_instances.append(inst_name)
 
-    # 2. parse case2_extractcdfVal_0.txt and store all parameters in a temporary dictionary
+    # 2. parse case1_extractcdfVal_0.txt and store all parameters in a temporary dictionary
     # Temporary dictionary format: {"instance_name_parameter_name": "parameter_value"}, e.g. {"NM7_l": "805n"}
     temp_params = {}
     with open(os.path.join(args.param_file), "r", encoding="utf-8") as f: 
@@ -905,7 +907,7 @@ def parse_hebo_params(param_df: pd.DataFrame) -> Dict[str, str]:
         
         # 按赛题规则添加单位（第八章器件参数范围）
         if param_type in ["w", "l", "fw", "segW", "segL"]:
-            # 晶体管/电阻/电容的尺寸参数，单位为"u"（微米）,保持case2的写法
+            # 晶体管/电阻/电容的尺寸参数，单位为"u"（微米）,保持case1的写法
             param_dict[f"{inst_name}_{param_type}"] = f"{round(param_value, 6)}u"
         elif param_type == "m":
             # 晶体管Multiplier，整数，无单位
@@ -1457,24 +1459,47 @@ def save_param(params: pd.DataFrame, file_path: str) -> None:
         f.write("\n")
 
 # <<< 新增：辅助函数，用于计算评分
-def _calculate_total_score(ugb: np.ndarray, area: np.ndarray, args: argparse.Namespace) -> np.ndarray:
-    """根据 UGB 和 Area 计算总分（值越大越好）"""
-    # 确保 ugb 和 area 是 ndarray
+# <<< 修改：增强版评分函数 (修复维度广播错误)
+# <<< 修改：增强版评分函数 (修复维度广播错误，并添加DC Gain<0扣分)
+def _calculate_total_score(ugb: np.ndarray, area: np.ndarray, constraints: np.ndarray, args: argparse.Namespace) -> np.ndarray:
+    """
+    计算总分 = 性能分 (UGB+Area) + 约束分 (满足一项+10) - DC_Gain<0扣分(10分)
+    输入:
+        ugb: (N,) 
+        area: (N,)
+        constraints: (N, 4) [c1(PM), c2(GM), c3(80-Gain), c4(IOPA)]
+    """
+    # 1. 确保输入是 Numpy 数组
     ugb = np.atleast_1d(ugb)
     area = np.atleast_1d(area)
+    constraints = np.atleast_2d(constraints)
 
-    # PDF 评分公式:
-    # ugb_score = min((scores['UGB'] / args.ugb_base * 15.0), 15.0)
-    # area_score = min((args.area_base / scores['Total_Area'] * 25.0), 25.0)
+    # 2. 基础性能分 (满分 40)
     ugb_scores = np.minimum((ugb / args.ugb_base * 15.0), 15.0)
     area_scores = np.minimum((args.area_base / area * 25.0), 25.0)
     
-    # 处理 area 为 0 或无效值的情况，防止除零
+    # 处理无效值
     area_scores[area <= 0] = 0.0
+    # ugb_scores[ugb <= 0] = 0.0 
     
-    total_scores = ugb_scores + area_scores
+    # base_score 形状为 (N,)
+    base_score = ugb_scores + area_scores
+    
+    # 3. 约束分 (满分 40)
+    # constraints <= 0 得到 (N, 4) 的布尔矩阵
+    # .sum(axis=1) 将其压缩为 (N,) 的向量，表示每个样本满足了几个约束
+    constraint_count = (constraints <= 0).astype(float).sum(axis=1)
+    constraint_scores = constraint_count * 10.0
+    
+    # 4. DC Gain < 0 扣分 (新增)
+    # 从约束中提取真实的DC Gain: c3 = 80.0 - dc_gain, 所以 dc_gain = 80.0 - c3
+    real_dc_gain = 80.0 - constraints[:, 2]  # constraints[:, 2] 是 c3(80-Gain)
+    dc_gain_penalty = (real_dc_gain < 0).astype(float) * 10.0
+    
+    # 5. 计算总分 (N,) + (N,) - (N,) -> (N,)
+    total_scores = base_score + constraint_scores - dc_gain_penalty
+    
     return total_scores
-
 
 # <<< 更改：完全重写此函数以实现“冠军挑战”逻辑
 # <<< 修改：适配新评分接口
@@ -1584,10 +1609,10 @@ def get_important_ins():
 def run_muti_bo(args: argparse.Namespace):
     """
     运行多进程 HEBO 优化主循环。
-    集成：迭代式自适应预热 (Iterative Adaptive Warm-up)
-    BO 循环策略：混合采样 (1/3 策略微调 + 1/3 BO 探索 + 1/3 NN 高增益预测)
+    集成：迭代式自适应预热 + 混合采样策略 + 早停/超时机制
     """
     file_lock = multiprocessing.Lock()
+    start_time = time.time() 
 
     result_index = get_next_run_number() 
     all_result_y_path = os.path.join(OUTPUT_MUTI_DIR["results"], f"results_{result_index}.csv")
@@ -1812,101 +1837,87 @@ def run_muti_bo(args: argparse.Namespace):
         
         n_strategy = total_suggestions // 3
         n_bo = total_suggestions // 3
-        # 剩余的归给 NN，确保总数对齐
         n_nn = total_suggestions - n_strategy - n_bo
+        
+        # --- 新增：早停与超时参数 ---
+        MAX_RUNTIME = 2 * 3600 # 2小时
+        MAX_PATIENCE = 12      # 12轮无改进则退出
+        no_improvement_count = 0
         
         logger.info(f"Starting Hybrid BO Loop: {num_iterations} iters.")
         logger.info(f"  > Per Iteration: Strategy={n_strategy}, BO={n_bo}, NN={n_nn}")
         
-        start_time = time.time() 
+        
 
         for i in range(num_iterations):
-            logger.info(f"--- BO Iteration {i+1}/{num_iterations} (Best Score: {current_best_score:.2f}) ---")
+            # 1. 超时检查
+            elapsed_time = time.time() - start_time
+            if elapsed_time > MAX_RUNTIME:
+                logger.warning(f"Time limit reached ({elapsed_time/3600:.2f}h). Stopping optimization.")
+                break
+
+            logger.info(f"--- BO Iteration {i+1}/{num_iterations} (Best: {current_best_score:.2f}, Patience: {no_improvement_count}/{MAX_PATIENCE}) ---")
             
             candidate_dfs = []
 
-            # --- Part A: 策略微调 (基于当前最佳点) ---
+            # --- Part A: 策略微调 ---
             if n_strategy > 0:
                 strategy_points = []
-                # 根据当前状态智能选择策略池
-                if current_best_score < 30.0: # 约束未完全满足
-                    strategies_pool = [4, 5] # 优先修约束
-                else:
-                    strategies_pool = [1, 2, 3] # 优先冲性能
+                if current_best_score < 30.0: strategies_pool = [4, 5]
+                else: strategies_pool = [1, 2, 3]
                 
                 for _ in range(n_strategy):
                     s_idx = random.choice(strategies_pool)
-                    # 对当前最佳点进行微调
                     new_pt = generate_strategy_point(s_idx, current_best_x)
                     strategy_points.append(new_pt)
                 
                 if strategy_points:
-                    df_strategy = pd.concat(strategy_points, ignore_index=True)
-                    candidate_dfs.append(df_strategy)
-                    logger.debug(f"  Generated {len(df_strategy)} points from Strategy.")
+                    candidate_dfs.append(pd.concat(strategy_points, ignore_index=True))
 
-            # --- Part B: 神经网络 (NN) 高增益预测 ---
+            # --- Part B: 神经网络 (NN) ---
             if n_nn > 0:
                 nn_points = []
                 try:
                     if opt.y is not None and len(opt.y) > 20: 
                         current_X = opt.X
-                        # 还原 Gain
                         current_gain = 80.0 - opt.y[:, 4] 
                         gain_booster.fit(current_X, current_gain)
                         
-                        # 尝试多次生成以获得不同点
-                        # 这里的技巧是：使用当前最佳点，以及历史上Gain最高的几个点作为起点
                         best_gain_idx = np.argmax(current_gain)
                         start_points = [current_best_x.iloc[0].values, current_X.iloc[best_gain_idx].values]
                         
                         for k in range(n_nn):
-                            # 轮流使用起点，并加入微小扰动防止陷入同一个局部最优
                             base_start = start_points[k % len(start_points)]
-                            # 加入 5% 的随机扰动作为搜索起点
                             perturbed_start = base_start * (1 + np.random.uniform(-0.05, 0.05, size=base_start.shape))
-                            
                             nn_df = gain_booster.suggest(param_bounds, param_names, perturbed_start)
-                            if nn_df is not None:
-                                nn_points.append(nn_df)
+                            if nn_df is not None: nn_points.append(nn_df)
                 except Exception as e:
                     logger.warning(f"NN Booster failed: {e}")
                 
                 if nn_points:
-                    df_nn = pd.concat(nn_points, ignore_index=True)
-                    candidate_dfs.append(df_nn)
-                    logger.debug(f"  Generated {len(df_nn)} points from NN.")
+                    candidate_dfs.append(pd.concat(nn_points, ignore_index=True))
                 
-                # 如果 NN 生成不足，缺额留给 BO
-                shortage = n_nn - (len(df_nn) if nn_points else 0)
-                n_bo_adjusted = n_bo + shortage
+                n_bo_adjusted = n_bo + (n_nn - (len(nn_points) if nn_points else 0))
             else:
                 n_bo_adjusted = n_bo
 
-            # --- Part C: BO 优化器 (HEBO) ---
+            # --- Part C: BO 优化器 ---
             if n_bo_adjusted > 0:
-                df_bo = opt.suggest(n_suggestions=n_bo_adjusted)
-                candidate_dfs.append(df_bo)
-                logger.debug(f"  Generated {len(df_bo)} points from BO.")
+                candidate_dfs.append(opt.suggest(n_suggestions=n_bo_adjusted))
 
-            # --- 合并所有建议点 ---
+            # --- 合并与评估 ---
             if not candidate_dfs:
                 logger.error("No candidates generated!")
                 break
                 
             rec_df = pd.concat(candidate_dfs, ignore_index=True)
             
-            # --- 评估 ---
             eval_results_hebo, _ = obj(rec_df, args, all_result_x_path, all_result_y_path, file_lock)
-            
-            # --- 过滤与更新 ---
             rec_df_filtered, eval_results_hebo_filtered = filter_abnormal_values(rec_df, eval_results_hebo, threshold=1e9)
             
             if rec_df_filtered.shape[0] > 0:
-                # 更新 HEBO 模型
                 opt.observe(rec_df_filtered, eval_results_hebo_filtered)
                 
-                # 更新全局最佳点 (用于下一轮策略微调)
                 real_ugb = -eval_results_hebo_filtered[:, 0]
                 real_area = eval_results_hebo_filtered[:, 1]
                 cons = eval_results_hebo_filtered[:, 2:6]
@@ -1915,14 +1926,24 @@ def run_muti_bo(args: argparse.Namespace):
                 best_in_batch_idx = np.argmax(scores)
                 best_in_batch_score = scores[best_in_batch_idx]
                 
+                # 2. 早停检查更新
                 if best_in_batch_score > current_best_score:
                     current_best_score = best_in_batch_score
                     current_best_x = rec_df_filtered.iloc[[best_in_batch_idx]].copy().reset_index(drop=True)
                     logger.info(f"  >>> BO Iteration Best updated Global Best! New Score: {current_best_score:.2f}")
-                
-                # 保存文件
-                load_and_save_best_results(rec_df_filtered, eval_results_hebo_filtered, args)
+                    
+                    load_and_save_best_results(rec_df_filtered, eval_results_hebo_filtered, args)
+                    no_improvement_count = 0 # 重置计数器
+                else:
+                    no_improvement_count += 1 # 增加计数器
+            else:
+                no_improvement_count += 1 # 无有效点视为无改进
             
+            # 3. 早停判断
+            if no_improvement_count >= MAX_PATIENCE:
+                logger.info(f"Early Stopping: No improvement for {MAX_PATIENCE} iterations.")
+                break
+
             if args.break_iter:
                 logger.info(f"Convergence reached at iteration {i+1}")
                 break
@@ -1961,6 +1982,7 @@ def main():
     run_muti_bo(args)
 
 if __name__ == "__main__":  
+  
     # 1. 获取 root logger
     logger = logging.getLogger()
     # 关键修改：将全局级别从 INFO 改为 DEBUG（允许 DEBUG 及以上级别日志输出）
