@@ -1841,7 +1841,7 @@ def run_muti_bo(args: argparse.Namespace):
         
         # --- 新增：早停与超时参数 ---
         MAX_RUNTIME = 2 * 3600 # 2小时
-        MAX_PATIENCE = 12      # 12轮无改进则退出
+        MAX_PATIENCE = 20      # 12轮无改进则退出
         no_improvement_count = 0
         
         logger.info(f"Starting Hybrid BO Loop: {num_iterations} iters.")

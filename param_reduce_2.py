@@ -81,7 +81,7 @@ def identify_current_mirrors(device_connections):
 
 def main():
     # 1️⃣ 读取电路连接信息
-    graph_file = os.path.join(OUTPUT_DIR["graph"], "graph_eda.txt")
+    graph_file = os.path.join(OUTPUT_DIR["graph"], "graph_eda_2.txt")
     device_connections = parse_graph_file(graph_file)
     print(f"✅ Parsed {len(device_connections)} devices from graph_eda.txt")
 

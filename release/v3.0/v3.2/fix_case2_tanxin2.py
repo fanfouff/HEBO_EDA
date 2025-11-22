@@ -1478,6 +1478,9 @@ def _calculate_total_score(ugb: np.ndarray, area: np.ndarray, constraints: np.nd
     
     # 4. 计算总分 (N,) + (N,) -> (N,)
     total_scores = base_score + constraint_scores
+    # 如果real_gain<0,扣除五分
+    if constraints[:, 2] > 80:
+        total_scores = total_scores -5
     
     return total_scores
 
@@ -1627,17 +1630,28 @@ def run_muti_bo(args: argparse.Namespace):
         
         num_obj = 2      # [-UGB, Area]
         num_constr = 4   # [PM, GM, DCGain, IOPA]
-
-        # 4. 配置 HEBO
+# 4. 配置 HEBO
         opt_config = {
             'model_name': 'gpy', 
             'model_config': {'num_epochs': 100, 'num_restarts': 5, 'pred_likelihood': 'Gaussian', 'kernel':{'name': 'rbf', 'lengthscale': 0.15, 'variance': 0.4, 'ard': True}},
             'acq_config': {'acq_name':'GeneralAcq', 'kappa':0.3, 'c_kappa':0.05, 'use_noise':False},
             'trust_region': {'initial_scale': 0.15, 'min_scale': 0.05, 'decay_rate': 0.95},
             'evo_pop':100, 'evo_iters':100
-        }    
-        opt = GeneralBO(space=design_space, num_obj=num_obj, num_constr=num_constr, model_config=opt_config)
+        }
         
+        # 【关键修复】正确拆分参数进行初始化
+        opt = GeneralBO(
+            space=design_space, 
+            num_obj=num_obj, 
+            num_constr=num_constr,
+            model_name=opt_config['model_name'],           # 显式传递 model_name
+            model_config=opt_config['model_config'],       # 只传递 model_config 子字典
+            kappa=opt_config['acq_config']['kappa'],       # 提取 kappa
+            c_kappa=opt_config['acq_config']['c_kappa'],   # 提取 c_kappa
+            use_noise=opt_config['acq_config']['use_noise'],# 提取 use_noise
+            evo_pop=opt_config['evo_pop'],
+            evo_iters=opt_config['evo_iters']
+        )
         # --- 初始化 NN 增强器 ---
         gain_booster = GainBooster()
         param_bounds = []
